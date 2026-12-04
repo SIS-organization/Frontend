@@ -13,6 +13,11 @@ const roleCard: Record<AuthRole, { title: string; text: string; account: string 
     text: "Acces prioritar pentru comunitatea universitară.",
     account: "Student · cont instituțional",
   },
+  professor: {
+    title: "Cadru didactic USV",
+    text: "Acces prioritar pentru comunitatea universitară.",
+    account: "Cadru didactic · cont instituțional",
+  },
   admin: {
     title: "Administrator USV",
     text: "Acces la orar, incidente și rezervări.",
