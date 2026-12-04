@@ -1,4 +1,5 @@
-import type { AuthSession, LoginResponse } from "../api/auth";
+import type { AuthSession, LoginResponse, UsvCredentials, UsvRegistration } from "../api/auth";
+import { accountSession, loginAccount, registerAccount } from "./accountsMock";
 
 // Mock pentru autentificare, separat de apiMock.ts.
 // Întoarce undefined pentru cererile care nu țin de autentificare.
@@ -18,11 +19,13 @@ const sessionsByToken: Record<string, AuthSession> = {
 export const MOCK_ADMIN_TOKEN = "mock-token-admin";
 const mockAdmin = { id: "4", name: "Administratorul Bazei Sportive", email: "admin@usv.ro", role: "administrator" };
 
+const sessionFor = (token: string): AuthSession | undefined => sessionsByToken[token] ?? accountSession(token);
+
 /** Rolul din contract pentru un token mock (folosit de mock-ul de administrare). */
 export function mockRoleForToken(token: string | null | undefined): string | null {
   if (!token) return null;
   if (token === MOCK_ADMIN_TOKEN) return mockAdmin.role;
-  return sessionsByToken[token]?.role ?? null;
+  return sessionFor(token)?.role ?? null;
 }
 
 const login = (token: string): { success: true; data: LoginResponse } => ({
@@ -30,9 +33,18 @@ const login = (token: string): { success: true; data: LoginResponse } => ({
   data: { token, user: sessionsByToken[token] },
 });
 
-export function authMockHandler(path: string, method: "GET" | "POST" | "PATCH" | "DELETE", token?: string | null) {
-  if (path === "/auth/usv" && method === "POST") {
-    return login("mock-token-usv");
+export async function authMockHandler(
+  path: string,
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  token?: string | null,
+  body?: unknown,
+) {
+  if (path === "/auth/login" && method === "POST") {
+    return { success: true, data: await loginAccount(body as UsvCredentials) };
+  }
+
+  if (path === "/auth/register" && method === "POST") {
+    return { success: true, data: await registerAccount(body as UsvRegistration) };
   }
 
   if (path === "/auth/guest" && method === "POST") {
@@ -43,7 +55,7 @@ export function authMockHandler(path: string, method: "GET" | "POST" | "PATCH" |
     if (token === MOCK_ADMIN_TOKEN) {
       return { success: true, data: mockAdmin };
     }
-    const user = token ? sessionsByToken[token] : undefined;
+    const user = token ? sessionFor(token) : undefined;
     if (!user) {
       throw new Error("Neautentificat");
     }

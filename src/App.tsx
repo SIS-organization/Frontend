@@ -6,6 +6,7 @@ import Layout from "./components/layout/Layout";
 import RequireAuth from "./components/auth/RequireAuth";
 import RequireAdmin from "./components/auth/RequireAdmin";
 import LoginPage from "./pages/LoginPage";
+import UsvAccountPage from "./pages/UsvAccountPage";
 import FacilitiesPage from "./pages/FacilitiesPage";
 import FacilityDetailPage from "./pages/FacilityDetailPage";
 import MyBookingsPage from "./pages/MyBookingsPage";
@@ -18,6 +19,7 @@ export default function App() {
     <AuthProvider>
       <Routes>
         <Route path="login" element={<LoginPage />} />
+        <Route path="login/usv" element={<UsvAccountPage />} />
         <Route
           path="admin/*"
           element={
