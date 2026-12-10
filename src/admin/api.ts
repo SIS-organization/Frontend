@@ -7,7 +7,7 @@
 // ignorate, ca un răspuns greșit (sau modificat) să nu poată strica interfața.
 
 import { apiDownload, apiRequest } from "../api/client";
-import { isValidIsoDate } from "./time";
+import { DAY_END_HOUR, DAY_START_HOUR, isValidIsoDate } from "./time";
 
 export type FacilityStatus = "operational" | "under_maintenance" | "university_activity" | "closed";
 export type BlockType = "course" | "event" | "maintenance" | "repair";
@@ -86,7 +86,15 @@ export type FacilityKind = {
   name: string;
   /** Bazinul: fiecare culoar se rezervă separat. */
   hasLanes: boolean;
+  /** Programul facilității, în ore întregi (ex. 8 și 21 pentru 08:00–21:00). */
+  openingHour: number;
+  closingHour: number;
+  /** Câte rezervări acceptă un interval (bazinul: câte una pe culoar). */
+  capacity: number;
 };
+
+/** Culoarele bazinului, dacă serverul nu trimite capacitatea facilității. */
+export const POOL_LANES = 4;
 
 const FACILITY_STATUSES: readonly FacilityStatus[] = ["operational", "under_maintenance", "university_activity", "closed"];
 const BLOCK_TYPES: readonly BlockType[] = ["course", "event", "maintenance", "repair"];
@@ -240,16 +248,24 @@ export async function getAdminSchedule(date: string, facilityId: string | null, 
 }
 
 /**
- * GET /admin/bookings — rezervările unei zile (viitoare + istoric).
+ * GET /admin/bookings — rezervările dintre două zile, inclusiv (viitoare + istoric),
+ * pentru calendarul pe o săptămână din „Orar și incidente”.
  * Anulările nu apar în orar. Paginile se citesc până la MAX_PAGES.
  */
-export async function getAdminBookingsForDay(date: string, facilityId: string | null, signal?: AbortSignal) {
-  requireDate(date);
+export async function getAdminBookingsForRange(
+  from: string,
+  to: string,
+  facilityId: string | null,
+  signal?: AbortSignal,
+) {
+  requireDate(from);
+  requireDate(to);
+  if (to < from) throw new Error("Interval de date invalid.");
   const result = new Map<string, AdminBooking>();
 
   for (const tab of ["upcoming", "history"] as const) {
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const query = new URLSearchParams({ tab, from: date, to: date, page: String(page), pageSize: "100" });
+      const query = new URLSearchParams({ tab, from, to, page: String(page), pageSize: "100" });
       if (facilityId) query.set("facilityId", facilityId);
       const raw = await apiRequest<unknown>(`/admin/bookings?${query.toString()}`, "GET", undefined, {}, { signal });
       if (!isObject(raw)) throw new Error("Răspuns invalid pentru rezervări.");
@@ -329,7 +345,17 @@ export async function getAdminBookingsPage(params: BookingsQuery, signal?: Abort
   };
 }
 
-/** GET /facilities — lista facilităților și care dintre ele are culoare (bazinul). */
+/** „08:00” → 8. Doar ore întregi între 00:00 și 23:00; altfel `null`. */
+function wholeHour(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^([01]\d|2[0-3]):00$/.exec(value);
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * GET /facilities — lista facilităților: care are culoare (bazinul), programul
+ * (`openingTime` / `closingTime`) și capacitatea (dacă serverul o trimite).
+ */
 export async function getFacilityKinds(signal?: AbortSignal): Promise<FacilityKind[]> {
   const raw = await apiRequest<unknown>("/facilities?page=1&pageSize=100", "GET", undefined, {}, { signal });
   if (!isObject(raw)) return [];
@@ -341,7 +367,27 @@ export async function getFacilityKinds(signal?: AbortSignal): Promise<FacilityKi
       .map((entry) => (isObject(entry) ? entry.code : null))
       .filter((code): code is string => typeof code === "string");
     const name = text(item.name) ?? "Facilitate";
-    return [{ id, name, hasLanes: codes.includes("swimming") || codes.includes("swim_lanes") }];
+    const hasLanes = codes.includes("swimming") || codes.includes("swim_lanes");
+    // Programul trimis de server; dacă lipsește sau e invalid, programul obișnuit.
+    const opening = wholeHour(item.openingTime);
+    const closing = wholeHour(item.closingTime);
+    const validHours = opening !== null && closing !== null && closing > opening;
+    const capacity =
+      typeof item.capacity === "number" && Number.isInteger(item.capacity) && item.capacity >= 1 && item.capacity <= 50
+        ? item.capacity
+        : hasLanes
+          ? POOL_LANES
+          : 1;
+    return [
+      {
+        id,
+        name,
+        hasLanes,
+        openingHour: validHours ? opening : DAY_START_HOUR,
+        closingHour: validHours ? closing : DAY_END_HOUR,
+        capacity,
+      },
+    ];
   });
 }
 

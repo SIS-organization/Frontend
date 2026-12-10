@@ -117,18 +117,3 @@ export function formatDayMonth(date: string): string {
 export function formatWeekday(date: string): string {
   return capitalize(asDate(date).toLocaleDateString("ro-RO", { timeZone: "UTC", weekday: "long" }));
 }
-
-/**
- * Poziția unui interval în grila zilei, în ore față de 08:00, tăiată la
- * programul 08:00–21:00. `null` dacă intervalul nu cade în ziua afișată.
- */
-export function gridSpan(startIso: string, endIso: string, day: string): { from: number; to: number } | null {
-  const start = bucharestParts(startIso);
-  const end = bucharestParts(endIso);
-  const startHours = start.date < day ? DAY_START_HOUR : start.date > day ? Infinity : start.hour + start.minute / 60;
-  const endHours = end.date > day ? DAY_END_HOUR : end.date < day ? -Infinity : end.hour + end.minute / 60;
-  const from = Math.max(startHours, DAY_START_HOUR);
-  const to = Math.min(endHours, DAY_END_HOUR);
-  if (!(to > from)) return null;
-  return { from: from - DAY_START_HOUR, to: to - DAY_START_HOUR };
-}

@@ -1,35 +1,34 @@
 // Pagina „Orar și incidente” (Figma: „Administrare · Baza sportivă · Desktop”).
 //
-// Arată, pentru o zi, toate facilitățile una lângă alta, pe intervale de 60 de
-// minute (08:00–21:00): rezervările utilizatorilor, cursurile și evenimentele USV,
-// mentenanța și reparațiile. Datele vin din trei apeluri, conform Swagger:
-//   GET /admin/schedule  → starea facilităților + blocările zilei
-//   GET /admin/bookings  → rezervările zilei (cu numele utilizatorului)
-//   GET /facilities      → doar ca să știm care facilitate are culoare (bazinul)
+// Arată calendarul pe o săptămână al unei facilități: același calendar ca pe
+// pagina facilității văzută de utilizatori (`components/booking/TimeGrid`), cu
+// aceleași culori și aceeași legendă. În plus, administratorul vede în celule cine
+// a rezervat (sau câte locuri sunt ocupate la bazin) și ce activitate / blocare
+// ocupă intervalul. Datele vin din apelurile de administrare, conform Swagger:
+//   GET /admin/schedule  → starea facilităților + blocările fiecărei zile
+//   GET /admin/bookings  → rezervările săptămânii (cu numele utilizatorului)
+//   GET /facilities      → lista facilităților, programul și capacitatea lor
 //
-// „Adaugă activitate USV” deschide formularul de activitate, cu ziua și
-// facilitatea alese aici deja completate. Un click pe un curs sau un eveniment
-// USV, o reparație / igienizare sau o rezervare din grilă le SELECTEAZĂ: detaliile
-// și acțiunile apar jos, în cardul de selecție (Editează activitatea, Deblocare
-// anticipată, Istoric intervenție, Vezi detaliile rezervării, Anulează rezervarea).
-// „Blochează interval” deschide „Blocare pentru mentenanță”.
-//
-// Bazinul: în vederea cu toate facilitățile are o singură coloană cu „x / 4 culoare
-// libere” pe oră. Cu filtrul pe bazin (sau „Vezi culoarele”), același tabel arată
-// 4 coloane (Culoar 1–4), câte o rezervare pe oră; blocările acoperă toate culoarele.
+// Un click pe un interval ocupat sau blocat îl SELECTEAZĂ: dedesubt apar tot ce
+// conține (rezervări, curs / eveniment USV, reparație / igienizare) și acțiunile
+// lor (Vezi detaliile rezervării, Anulează rezervarea, Editează activitatea,
+// Deblocare anticipată, Istoric intervenție).
+// „Adaugă activitate USV” și „Blochează interval” deschid formularele, cu ziua și
+// facilitatea alese aici deja completate.
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "../../api/client";
+import TimeGrid, { TimeGridLegend } from "../../components/booking/TimeGrid";
 import { useAuth } from "../../context/useAuth";
 import { PlusIcon, ChevronDownIcon } from "../AdminIcons";
 import {
-  getAdminBookingsForDay,
+  getAdminBookingsForRange,
   getAdminSchedule,
   getFacilityKinds,
-  type ActiveIncident,
   type AdminBooking,
   type AdminSchedule,
+  type FacilityKind,
   type FacilityStatus,
   type ScheduleEntry,
   type ScheduleFacility,
@@ -37,32 +36,18 @@ import {
 import { BOOKING_STATUS } from "../bookingText";
 import BookingDetailsDialog from "../components/BookingDetailsDialog";
 import CancelBookingDialog from "../components/CancelBookingDialog";
+import { cellText, hasContent, weekDates, weekFromSchedules, weekStart, type WeekCell } from "../scheduleWeek";
 import {
-  BLOCK_STYLES,
-  HOUR_COUNT,
-  POOL_LANES,
-  bookingBlocks,
-  entryBlocks,
-  freeLanesByHour,
-  poolLanes,
-  type BookingBlock,
-  type EntryBlock,
-} from "../scheduleGrid";
-import {
-  DAY_START_HOUR,
+  TIMEZONE,
+  bucharestParts,
   formatDayMonth,
   formatDayMonthYear,
   formatTimeRange,
-  formatWeekday,
-  hourLabel,
   isValidIsoDate,
   shiftDate,
   todayInBucharest,
 } from "../time";
 
-// Înălțimea unei ore în grilă (px). În Figma e 60; am redus-o ca orarul
-// întreg (08:00–21:00) să încapă mai bine pe ecran, cu textul la fel de lizibil.
-const ROW = 48;
 // Forma acceptată pentru id-ul din adresă (UUID sau număr); orice altceva e ignorat.
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -74,13 +59,24 @@ const STATUS_BADGE: Record<FacilityStatus, { box: string; icon: string; label: s
   closed: { box: "bg-gray-200 text-muted", icon: "■", label: "Închisă" },
 };
 
-// Tot ce s-a încărcat pentru o anumită zi + filtru. `key` spune pentru ce cerere
-// sunt datele: dacă diferă de cererea curentă, pagina știe că încă se încarcă.
+// Tipul unei blocări, așa cum apare în cardul de selecție.
+const BLOCK_LABEL: Record<ScheduleEntry["blockType"], string> = {
+  course: "Curs USV",
+  event: "Eveniment USV",
+  maintenance: "Întreținere",
+  repair: "Reparație",
+};
+
+// Tot ce s-a încărcat pentru o săptămână. `key` spune pentru ce cerere sunt datele:
+// dacă diferă de cererea curentă, pagina știe că încă se încarcă.
 type Loaded = {
   key: string;
-  schedule: AdminSchedule | null;
+  /** Orarul fiecărei zile din săptămână (după dată). */
+  schedules: Map<string, AdminSchedule>;
   bookings: AdminBooking[];
-  laneFacilities: Set<string>;
+  facilities: FacilityKind[];
+  /** Momentul încărcării: intervalele începute până atunci apar „trecute”. */
+  at: number;
   error: { kind: "forbidden" | "missing" | "other"; message: string } | null;
   bookingsError: string | null;
 };
@@ -104,9 +100,9 @@ function Card({ children, className = "" }: { children: ReactNode; className?: s
 }
 
 /** Un card din rândul de sus: numele facilității, starea și nota (ex. „Astăzi · 14:00–16:00”). */
-function FacilityStatusCard({ facility, hasLanes }: { facility: ScheduleFacility; hasLanes: boolean }) {
+function FacilityStatusCard({ facility, capacity }: { facility: ScheduleFacility; capacity: number }) {
   const badge = STATUS_BADGE[facility.status];
-  const note = facility.note ?? (hasLanes ? `${POOL_LANES} culoare · ${POOL_LANES} rezervări / oră` : null);
+  const note = facility.note ?? (capacity > 1 ? `${capacity} rezervări / oră` : null);
   return (
     <Card className="flex min-w-0 flex-col items-start gap-2 px-4 py-3">
       <h2 className="text-[15px] text-heading">{facility.name}</h2>
@@ -122,10 +118,8 @@ export default function AdminSchedulePage() {
   const { logout } = useAuth();
   const [params, setParams] = useSearchParams();
   const [reloadKey, setReloadKey] = useState(0);
-  // Elementul selectat din grilă: „b:<id>” rezervare, „a:<id>” activitate USV, „i:<id>” incident.
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Momentul deschiderii paginii: ascundem acțiunile care nu mai au sens pentru ce s-a încheiat.
-  const [openedAt] = useState(() => Date.now());
+  // Intervalul selectat în calendar (`startTime`), null = nimic selectat.
+  const [selectedStart, setSelectedStart] = useState<string | null>(null);
   // Rezervarea afișată în fereastra „Detaliile rezervării” (null = fereastră închisă).
   const [detailsId, setDetailsId] = useState<string | null>(null);
   // Funcție stabilă: fereastra o folosește într-un efect (Escape / focus).
@@ -139,79 +133,94 @@ export default function AdminSchedulePage() {
   const rawDay = params.get("zi");
   const day = isValidIsoDate(rawDay) ? rawDay : todayInBucharest();
   const rawFacility = params.get("facilitate");
-  const facilityFilter = rawFacility && ID_PATTERN.test(rawFacility) ? rawFacility : null;
-  // Ziua se încarcă o singură dată pentru toate facilitățile (cardurile de sus le
-  // arată pe toate); filtrul doar ascunde coloane, deci nu face cereri noi.
-  const requestKey = `${day}|${reloadKey}`;
+  const facilityParam = rawFacility && ID_PATTERN.test(rawFacility) ? rawFacility : null;
+  // Săptămâna (luni–duminică) care conține ziua aleasă.
+  const monday = weekStart(day);
+  const dates = weekDates(monday);
+  // Săptămâna se încarcă o singură dată pentru toate facilitățile (cardurile de sus
+  // le arată pe toate); schimbarea facilității doar alege alt calendar, fără cereri noi.
+  const requestKey = `${monday}|${reloadKey}`;
   const loading = loaded?.key !== requestKey;
 
-  // Încărcarea datelor la fiecare schimbare de zi / filtru / „Reîncearcă”.
+  // Încărcarea datelor la fiecare schimbare de săptămână / „Reîncearcă”.
   // AbortController anulează cererile vechi: dacă administratorul schimbă repede
-  // ziua, nu riscăm să afișăm rezervările altei zile.
+  // săptămâna, nu riscăm să afișăm rezervările altei săptămâni.
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    const days = weekDates(monday);
 
     (async () => {
       const result: Loaded = {
         key: requestKey,
-        schedule: null,
+        schedules: new Map(),
         bookings: [],
-        laneFacilities: new Set(),
+        facilities: [],
+        at: Date.now(),
         error: null,
         bookingsError: null,
       };
-      const [schedule, bookings, kinds] = await Promise.allSettled([
-        getAdminSchedule(day, null, signal),
-        getAdminBookingsForDay(day, null, signal),
-        getFacilityKinds(signal),
+      const [schedules, bookings, kinds] = await Promise.all([
+        Promise.allSettled(days.map((date) => getAdminSchedule(date, null, signal))),
+        Promise.allSettled([getAdminBookingsForRange(days[0], days[6], null, signal)]).then(([r]) => r),
+        Promise.allSettled([getFacilityKinds(signal)]).then(([r]) => r),
       ]);
       if (signal.aborted) return;
 
-      const failures = [schedule, bookings].flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+      const scheduleFailure = schedules.find((r) => r.status === "rejected");
+      const failures = [scheduleFailure, bookings, kinds].flatMap((r) => (r?.status === "rejected" ? [r.reason] : []));
       // 401 = token expirat sau invalid: închidem sesiunea, RequireAuth trimite la /login.
       if (failures.some((e) => e instanceof ApiError && e.status === 401)) {
         logout(); // sesiune expirată → /login
         return;
       }
 
-      if (schedule.status === "fulfilled") result.schedule = schedule.value;
-      else result.error = describeError(schedule.reason);
+      if (scheduleFailure?.status === "rejected") result.error = describeError(scheduleFailure.reason);
+      schedules.forEach((r, i) => {
+        if (r.status === "fulfilled") result.schedules.set(days[i], r.value);
+      });
 
       if (bookings.status === "fulfilled") result.bookings = bookings.value;
       else if (bookings.reason instanceof ApiError && bookings.reason.status === 403) {
         result.error = describeError(bookings.reason);
-      } else result.bookingsError = "Rezervările zilei nu au putut fi încărcate.";
+      } else result.bookingsError = "Rezervările săptămânii nu au putut fi încărcate.";
 
-      // Dacă lista facilităților nu vine, orarul merge oricum (doar fără „culoare libere”).
-      if (kinds.status === "fulfilled") {
-        result.laneFacilities = new Set(kinds.value.filter((k) => k.hasLanes).map((k) => k.id));
-      }
+      // Fără lista facilităților (programul, capacitatea) calendarul nu poate fi desenat.
+      if (kinds.status === "fulfilled") result.facilities = kinds.value;
+      else result.error ??= describeError(kinds.reason);
+
       // La 403 nu păstrăm nicio dată primită.
       if (result.error?.kind === "forbidden") {
-        result.schedule = null;
+        result.schedules = new Map();
         result.bookings = [];
+        result.facilities = [];
       }
       setLoaded(result);
     })();
 
     return () => controller.abort();
-  }, [day, requestKey, logout]);
+  }, [monday, requestKey, logout]);
 
-  const schedule = loaded?.schedule ?? null;
-  const allFacilities = useMemo(() => schedule?.facilities ?? [], [schedule]);
-  const columns = facilityFilter ? allFacilities.filter((f) => f.facilityId === facilityFilter) : allFacilities;
-  const bookings = loaded?.bookings ?? [];
-  const lanes = loaded?.laneFacilities ?? new Set<string>();
-  const selected = bookings.find((b) => `b:${b.id}` === selectedId) ?? null;
-  const selectedEntry =
-    schedule?.entries.find(
-      (e) => (e.activityId && `a:${e.activityId}` === selectedId) || (e.incidentId && `i:${e.incidentId}` === selectedId),
-    ) ?? null;
-  const incident = schedule?.activeIncident ?? null;
+  const facilities = loaded?.facilities ?? [];
+  const daySchedule = loaded?.schedules.get(day) ?? null;
+  // Facilitatea din adresă, dacă există; altfel prima din listă.
+  const facility = facilities.find((f) => f.id === facilityParam) ?? facilities[0] ?? null;
+  // Calendarul săptămânii pentru facilitatea aleasă (aceleași celule ca la utilizatori).
+  const week =
+    loaded && facility
+      ? weekFromSchedules({
+          dates: weekDates(monday),
+          facility,
+          schedules: [...loaded.schedules.values()],
+          bookings: loaded.bookings,
+          now: loaded.at,
+        })
+      : null;
 
-  // Ziua și filtrul stau în adresă (?zi=2026-10-20&facilitate=...), ca pagina să
-  // poată fi reîncărcată sau trimisă unui coleg. Schimbarea lor reîncarcă datele.
+  const selectedCell = (selectedStart && week?.cells.get(selectedStart)) || null;
+
+  // Ziua și facilitatea stau în adresă (?zi=2026-10-20&facilitate=...), ca pagina să
+  // poată fi reîncărcată sau trimisă unui coleg. Schimbarea săptămânii reîncarcă datele.
   const update = (next: { zi?: string; facilitate?: string | null }) => {
     const search = new URLSearchParams(params);
     if (next.zi !== undefined) search.set("zi", next.zi);
@@ -219,138 +228,46 @@ export default function AdminSchedulePage() {
       if (next.facilitate) search.set("facilitate", next.facilitate);
       else search.delete("facilitate");
     }
-    setSelectedId(null);
+    setSelectedStart(null);
     setNotice(null);
     setParams(search);
   };
 
-  // Filtrul din adresă trebuie să fie una dintre facilitățile primite de la server;
-  // altfel (adresă modificată de mână / facilitate ștearsă) îl scoatem din adresă.
-  const unknownFilter = !loading && schedule && facilityFilter && !allFacilities.some((f) => f.facilityId === facilityFilter);
+  // Facilitatea din adresă trebuie să fie una dintre cele primite de la server;
+  // altfel (adresă modificată de mână / facilitate ștearsă) o scoatem din adresă.
+  const unknownFacility = !loading && facilities.length > 0 && facilityParam && !facilities.some((f) => f.id === facilityParam);
   useEffect(() => {
-    if (unknownFilter) {
+    if (unknownFacility) {
       const search = new URLSearchParams(params);
       search.delete("facilitate");
       setParams(search, { replace: true });
     }
-  }, [unknownFilter, params, setParams]);
-
-  // Vederea bazinului: filtrul arată doar bazinul → 4 coloane (Culoar 1–4) în același tabel.
-  // Cursurile / blocările pe bazin acoperă toate culoarele; rezervările stau pe culoarul lor.
-  const poolFacility = columns.length === 1 && lanes.has(columns[0].facilityId) ? columns[0] : null;
-  const pool = poolFacility ? poolLanes(bookings, poolFacility.facilityId, day) : null;
-  const poolBlocks = poolFacility ? entryBlocks(schedule?.entries ?? [], poolFacility.facilityId, day) : [];
-  const selectedLane = pool && selected ? (pool.placed.find((p) => p.booking.id === selected.id)?.lane ?? null) : null;
-  const LANE_NUMBERS = Array.from({ length: POOL_LANES }, (_, i) => i + 1);
-
-  /**
-   * Un bloc USV în grilă (curs, eveniment, mentenanță, reparație). Cele cu activitate
-   * sau incident se pot selecta; poziția vine din `entryBlocks` (cele suprapuse stau alăturat).
-   */
-  const renderEntry = ({ entry, from, to, index, of }: EntryBlock) => {
-    const style = BLOCK_STYLES[entry.blockType];
-    const incidentCode =
-      entry.blockType === "repair" && incident && entry.incidentId === incident.id ? incident.code : null;
-    const className = "absolute flex flex-col gap-0.5 overflow-hidden rounded-[7px] px-[10px] py-1 leading-[1.4]";
-    // Blocurile suprapuse (ex. o blocare peste un eveniment) stau unul lângă altul.
-    const position = {
-      top: from * ROW + 3,
-      height: (to - from) * ROW - 6,
-      left: `calc(5px + ${index} * (100% - 10px) / ${of})`,
-      width: `calc((100% - 10px) / ${of} - ${of > 1 ? 4 : 0}px)`,
-    };
-    const content = (
-      <>
-        <p className="truncate text-xs font-semibold">{entry.title}</p>
-        <p className="truncate text-[11px]">
-          {formatTimeRange(entry.startTime, entry.endTime)}
-          {incidentCode && ` · ${incidentCode}`} · {style.label}
-        </p>
-      </>
-    );
-    // Cursurile, evenimentele și blocările se SELECTEAZĂ (click din nou = deselectare);
-    // acțiunile pentru ele apar jos, în cardul de selecție.
-    const key = entry.activityId ? `a:${entry.activityId}` : entry.incidentId ? `i:${entry.incidentId}` : null;
-    if (key) {
-      const isSelected = key === selectedId;
-      return (
-        <button
-          key={`${entry.startTime}-${entry.title}`}
-          type="button"
-          aria-pressed={isSelected}
-          onClick={() => setSelectedId(isSelected ? null : key)}
-          // Selectat = același stil ca rezervările selectate (fundal închis, text alb).
-          className={`${className} text-left focus-visible:outline-2 focus-visible:outline-primary ${
-            isSelected ? "bg-primary text-white" : `${style.box} hover:brightness-95`
-          }`}
-          style={position}
-        >
-          {content}
-        </button>
-      );
-    }
-    return (
-      <div key={`${entry.startTime}-${entry.title}`} className={`${className} ${style.box}`} style={position}>
-        {content}
-      </div>
-    );
-  };
-
-  /**
-   * O rezervare în grilă: click = selectare (detaliile apar dedesubt). Textele vin de la
-   * server, dar React le afișează ca text simplu, deci nu pot rula cod (XSS).
-   */
-  const renderBooking = ({ booking, from, to, index, of }: BookingBlock) => {
-    const isSelected = `b:${booking.id}` === selectedId;
-    return (
-      <button
-        key={booking.id}
-        type="button"
-        aria-pressed={isSelected}
-        onClick={() => setSelectedId(isSelected ? null : `b:${booking.id}`)}
-        className={`absolute flex flex-col gap-0.5 overflow-hidden rounded-[7px] px-[10px] py-1 text-left leading-[1.4] ${
-          isSelected ? "bg-primary text-white" : "bg-[#e7f2ef] text-primary hover:bg-[#d7ebe6]"
-        }`}
-        style={{
-          top: from * ROW + 3,
-          height: (to - from) * ROW - 6,
-          left: `calc(5px + ${index} * (100% - 10px) / ${of})`,
-          width: `calc((100% - 10px) / ${of} - ${of > 1 ? 4 : 0}px)`,
-        }}
-      >
-        <span className="w-full truncate text-xs font-semibold">{booking.userName ?? "Rezervare"}</span>
-        <span className="w-full truncate text-[11px]">
-          {formatTimeRange(booking.startTime, booking.endTime)} · {booking.code}
-        </span>
-      </button>
-    );
-  };
+  }, [unknownFacility, params, setParams]);
 
   // 403 = contul a pierdut rolul de administrator între timp: nu mai afișăm nimic din orar.
   if (loaded?.error?.kind === "forbidden") {
     return (
-      <Card className="p-6" >
+      <Card className="p-6">
         <p role="alert" className="text-sm text-[#ac443c]">{loaded.error.message}</p>
       </Card>
     );
   }
+
+  const formQuery = new URLSearchParams(facility ? { zi: day, facilitate: facility.id } : { zi: day }).toString();
+  const capacityOf = (facilityId: string) => facilities.find((f) => f.id === facilityId)?.capacity ?? 1;
 
   return (
     <>
       <div className="flex flex-col items-start gap-4 md:flex-row md:items-end">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <p className="text-[11px] font-bold text-primary">ADMINISTRATORUL BAZEI SPORTIVE</p>
-          <h1 className="text-[28px] leading-[1.16] text-heading">
-            {poolFacility ? "Orarul bazinului" : "Orarul rezervărilor"}
-          </h1>
+          <h1 className="text-[28px] leading-[1.16] text-heading">Orarul rezervărilor</h1>
           <p className="max-w-[710px] text-[13px] leading-normal text-muted">
-            {poolFacility
-              ? `Gestionează cele ${POOL_LANES} culoare independent. Fiecare culoar permite o rezervare de o oră.`
-              : "Vezi fiecare rezervare pe interval orar, alături de cursuri și mentenanță."}
+            Vezi fiecare rezervare pe interval orar, alături de cursuri și mentenanță.
           </p>
         </div>
         <Link
-          to={`/admin/orar/activitate-noua?${new URLSearchParams(facilityFilter ? { zi: day, facilitate: facilityFilter } : { zi: day }).toString()}`}
+          to={`/admin/orar/activitate-noua?${formQuery}`}
           className="flex h-10 items-center gap-2 rounded-lg border border-[#dde5e2] bg-white px-[18px] text-[13px] font-semibold text-heading hover:bg-bg"
         >
           Adaugă activitate USV
@@ -358,25 +275,28 @@ export default function AdminSchedulePage() {
         </Link>
       </div>
 
-      {allFacilities.length > 0 && (
+      {daySchedule && daySchedule.facilities.length > 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {allFacilities.map((facility) => (
-            <FacilityStatusCard key={facility.facilityId} facility={facility} hasLanes={lanes.has(facility.facilityId)} />
+          {daySchedule.facilities.map((f) => (
+            <FacilityStatusCard key={f.facilityId} facility={f} capacity={capacityOf(f.facilityId)} />
           ))}
         </div>
       )}
 
-      {/* Orarul zilei: bara de navigare, titlul, grila și legenda. */}
+      {/* Calendarul săptămânii: bara de navigare, calendarul și legenda. */}
       <Card className="flex flex-col gap-3 p-4">
         <div className="flex flex-wrap items-start gap-3">
-          <button type="button" className={toolButton} aria-label="Ziua anterioară" onClick={() => update({ zi: shiftDate(day, -1) })}>
+          <button type="button" className={toolButton} onClick={() => update({ zi: todayInBucharest() })}>
+            Astăzi
+          </button>
+          <button type="button" className={toolButton} aria-label="Săptămâna anterioară" onClick={() => update({ zi: shiftDate(day, -7) })}>
             ←
           </button>
           <label className="relative cursor-pointer rounded-[7px] bg-primary px-3 py-2 text-xs leading-[1.4] font-semibold text-white">
-            {formatDayMonthYear(day)} ⌄
+            {formatDayMonth(dates[0])} – {formatDayMonthYear(dates[6])} ⌄
             <input
               type="date"
-              aria-label="Alege ziua"
+              aria-label="Alege săptămâna"
               value={day}
               onClick={(event) => {
                 try {
@@ -391,41 +311,36 @@ export default function AdminSchedulePage() {
               className="absolute inset-0 cursor-pointer opacity-0"
             />
           </label>
-          <button type="button" className={toolButton} aria-label="Ziua următoare" onClick={() => update({ zi: shiftDate(day, 1) })}>
+          <button type="button" className={toolButton} aria-label="Săptămâna următoare" onClick={() => update({ zi: shiftDate(day, 7) })}>
             →
-          </button>
-          <button type="button" className={toolButton} onClick={() => update({ zi: todayInBucharest() })}>
-            Astăzi
           </button>
           <div className="relative">
             <select
               aria-label="Facilitatea afișată"
-              value={facilityFilter ?? ""}
+              value={facility?.id ?? ""}
+              disabled={facilities.length === 0}
               onChange={(event) => update({ facilitate: event.target.value || null })}
               className={`${toolButton} appearance-none pr-8`}
             >
-              <option value="">Toate facilitățile</option>
-              {allFacilities.map((f) => (
-                <option key={f.facilityId} value={f.facilityId}>
+              {facilities.map((f) => (
+                <option key={f.id} value={f.id}>
                   {f.name}
-                  {lanes.has(f.facilityId) && " · toate culoarele"}
                 </option>
               ))}
             </select>
             <ChevronDownIcon className="pointer-events-none absolute top-1/2 right-3 size-3.5 -translate-y-1/2 text-heading" />
           </div>
           {/* Deschide „Blocare pentru mentenanță” cu ziua și facilitatea alese aici. */}
-          <Link
-            to={`/admin/orar/blocare?${new URLSearchParams(facilityFilter ? { zi: day, facilitate: facilityFilter } : { zi: day }).toString()}`}
-            className={`${toolButton} flex items-center`}
-          >
+          <Link to={`/admin/orar/blocare?${formQuery}`} className={`${toolButton} flex items-center`}>
             Blochează interval
           </Link>
         </div>
 
         <div className="flex flex-wrap items-start gap-4 leading-[1.4]">
-          <h2 className="min-w-0 flex-1 text-lg text-heading">{formatWeekday(day)} · 08:00–21:00</h2>
-          <p className="text-xs text-muted md:w-[245px]">Ora locală · Europe/Bucharest</p>
+          <h2 className="min-w-0 flex-1 text-lg text-heading">
+            {facility ? `${facility.name} · ${String(facility.openingHour).padStart(2, "0")}:00–${String(facility.closingHour).padStart(2, "0")}:00` : "Orar"}
+          </h2>
+          <p className="text-xs text-muted md:w-[245px]">Ora locală · {TIMEZONE}</p>
         </div>
 
         {loaded?.error && (
@@ -440,146 +355,25 @@ export default function AdminSchedulePage() {
           <p role="status" className="text-xs text-[#926018]">{loaded.bookingsError}</p>
         )}
 
-        {pool && pool.overflow.length > 0 && (
-          <p role="status" className="text-xs text-[#926018]">
-            {pool.overflow.length} {pool.overflow.length === 1 ? "rezervare depășește" : "rezervări depășesc"} cele{" "}
-            {POOL_LANES} culoare în același interval și nu apar în grilă. Verifică-le în pagina Rezervări.
-          </p>
-        )}
-        <div className={`overflow-x-auto ${loading ? "opacity-50" : ""}`} aria-busy={loading}>
-          {loading && !schedule && <p className="py-10 text-center text-sm text-muted">Se încarcă orarul…</p>}
-          {columns.length > 0 && (
-            <div style={{ minWidth: 56 + (poolFacility ? POOL_LANES * 180 : columns.length * 200) }}>
-              <div className="flex text-[14px] leading-[1.4] font-semibold">
-                <p className="w-14 shrink-0 text-[10px] text-muted">ORA</p>
-                {poolFacility
-                  ? LANE_NUMBERS.map((lane) => (
-                      <p key={lane} className="min-w-0 flex-1 truncate pr-2 text-heading">
-                        Culoar {lane}
-                      </p>
-                    ))
-                  : columns.map((f) => (
-                      <p key={f.facilityId} className="flex min-w-0 flex-1 items-baseline gap-2 pr-2 text-heading">
-                        <span className="truncate">
-                          {f.name}
-                          {lanes.has(f.facilityId) && ` · ${POOL_LANES} culoare`}
-                        </span>
-                        {/* Bazinul: deschide vederea pe culoare (același tabel, filtrat pe bazin). */}
-                        {lanes.has(f.facilityId) && (
-                          <button
-                            type="button"
-                            onClick={() => update({ facilitate: f.facilityId })}
-                            className="shrink-0 text-[11px] font-semibold text-primary underline-offset-2 hover:underline"
-                          >
-                            Vezi culoarele
-                          </button>
-                        )}
-                      </p>
-                    ))}
-              </div>
-
-              {/* Grila: prima coloană are orele, apoi câte o coloană pe facilitate.
-                  Blocurile sunt poziționate pe verticală după oră (1 oră = ROW px). */}
-              <div className="mt-2 flex" style={{ height: HOUR_COUNT * ROW }}>
-                <div className="relative w-14 shrink-0">
-                  {Array.from({ length: HOUR_COUNT + 1 }, (_, i) => (
-                    <span
-                      key={i}
-                      className="absolute left-0 text-[11px] leading-[1.4] text-muted"
-                      style={{ top: i === HOUR_COUNT ? HOUR_COUNT * ROW - 15 : i * ROW + 4 }}
-                    >
-                      {hourLabel(DAY_START_HOUR + i)}
-                    </span>
-                  ))}
-                </div>
-
-                {poolFacility && pool ? (
-                  <div className="relative min-w-0 flex-1 border-x border-[#dde5e2]">
-                    {/* Cele 4 culoare: liniile orelor, „Liber” și rezervarea fiecărei ore. */}
-                    <div className="absolute inset-0 flex">
-                      {LANE_NUMBERS.map((lane) => {
-                        const inLane = pool.placed.filter((p) => p.lane === lane);
-                        // O oră e liberă dacă nu are rezervare pe culoar și nu e acoperită de o blocare / activitate.
-                        const freeHours = Array.from({ length: HOUR_COUNT }, (_, h) => h).filter(
-                          (h) =>
-                            !inLane.some((p) => p.from <= h && h < p.to) &&
-                            !poolBlocks.some((b) => b.from <= h && h < b.to),
-                        );
-                        return (
-                          <div key={lane} className={`relative min-w-0 flex-1 ${lane > 1 ? "border-l border-[#dde5e2]" : ""}`}>
-                            {Array.from({ length: HOUR_COUNT + 1 }, (_, i) => (
-                              <div key={i} className="absolute inset-x-0 h-px bg-[#dde5e2]" style={{ top: Math.min(i * ROW, HOUR_COUNT * ROW - 1) }} />
-                            ))}
-                            {freeHours.map((h) => (
-                              <p
-                                key={h}
-                                className="absolute left-[14px] text-[11px] leading-[1.4] text-muted"
-                                style={{ top: h * ROW + (ROW - 15) / 2 }}
-                              >
-                                Liber
-                              </p>
-                            ))}
-                            {inLane.map(({ booking, from, to }) => renderBooking({ booking, from, to, index: 0, of: 1 }))}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {/* Cursurile, evenimentele și blocările pe bazin acoperă toate culoarele. */}
-                    {poolBlocks.map(renderEntry)}
-                  </div>
-                ) : (
-                columns.map((facility, columnIndex) => {
-                  const blocks = entryBlocks(schedule?.entries ?? [], facility.facilityId, day);
-                  const hasLanes = lanes.has(facility.facilityId);
-                  return (
-                    <div
-                      key={facility.facilityId}
-                      className={`relative min-w-0 flex-1 border-l border-[#dde5e2] ${
-                        columnIndex === columns.length - 1 ? "border-r" : ""
-                      }`}
-                    >
-                      {Array.from({ length: HOUR_COUNT + 1 }, (_, i) => (
-                        // ultima linie (21:00) stă cu 1px mai sus, ca să rămână în interiorul grilei
-                        <div key={i} className="absolute inset-x-0 h-px bg-[#dde5e2]" style={{ top: Math.min(i * ROW, HOUR_COUNT * ROW - 1) }} />
-                      ))}
-
-                      {/* Bazinul: în loc de rezervări individuale arătăm câte culoare sunt libere pe oră. */}
-                      {hasLanes &&
-                        freeLanesByHour(bookings, blocks, facility.facilityId, day).map((free, hour) =>
-                          free === null ? null : (
-                            <p
-                              key={hour}
-                              className={`absolute left-[14px] text-[11px] leading-[1.4] ${free === 0 ? "text-[#ac443c]" : "text-primary"}`}
-                              style={{ top: hour * ROW + (ROW - 15) / 2 }}
-                            >
-                              {free} / {POOL_LANES} culoare libere
-                            </p>
-                          ),
-                        )}
-
-                      {/* Blocările USV: cursuri, evenimente, mentenanță, reparații. */}
-                      {blocks.map(renderEntry)}
-
-                      {/* Rezervările (la bazin: doar rezumatul „culoare libere”, mai sus). */}
-                      {!hasLanes && bookingBlocks(bookings, facility.facilityId, day).map(renderBooking)}
-                    </div>
-                  );
-                })
-                )}
-              </div>
-            </div>
+        <div className={loading ? "opacity-50" : ""} aria-busy={loading}>
+          {loading && !week && <p className="py-10 text-center text-sm text-muted">Se încarcă orarul…</p>}
+          {week && facility && (
+            <TimeGrid
+              days={week.days}
+              timezone={TIMEZONE}
+              selectedStartTime={selectedCell ? selectedStart : null}
+              onSelect={(_, slot) => setSelectedStart(slot.startTime === selectedStart ? null : slot.startTime)}
+              // Administratorul poate apăsa orice interval cu rezervări sau blocări.
+              canSelect={(slot) => hasContent(week.cells.get(slot.startTime))}
+              cellLabel={(slot) => cellText(week.cells.get(slot.startTime), facility.capacity)}
+            />
           )}
-          {!loading && schedule && columns.length === 0 && (
+          {!loading && !loaded?.error && facilities.length === 0 && (
             <p className="py-10 text-center text-sm text-muted">Nicio facilitate de afișat.</p>
           )}
         </div>
 
-        <div className="flex flex-wrap gap-3 text-[11px] leading-[1.4] font-medium">
-          <span className="rounded-xl bg-[#e7f2ef] px-2 py-1 text-primary">Rezervare</span>
-          <span className="rounded-xl bg-primary px-2 py-1 text-white">Selectată</span>
-          <span className="rounded-xl bg-[#e9edf5] px-2 py-1 text-[#4a5879]">Curs / eveniment USV</span>
-          <span className="rounded-xl bg-[#fcedea] px-2 py-1 text-[#ac443c]">Mentenanță</span>
-        </div>
+        <TimeGridLegend />
       </Card>
 
       {/* Fereastra „Detaliile rezervării” (GET /admin/bookings/{id}); 401 → delogare. */}
@@ -594,7 +388,7 @@ export default function AdminSchedulePage() {
           onUnauthorized={logout}
           onCancelled={(booking, result) => {
             setCancelTarget(null);
-            setSelectedId(null);
+            setSelectedStart(null);
             setNotice(
               `Rezervarea ${booking.code} (${booking.userName ?? "fără nume"}) a fost anulată, iar persoana a fost notificată cu motivul.` +
                 (result.quotaRestored ? " Cota lunară i-a fost restituită." : "") +
@@ -611,176 +405,145 @@ export default function AdminSchedulePage() {
         </p>
       )}
 
-      {/* Sub orar: rezervarea selectată și regula bazinului. */}
-      <div className="flex flex-col gap-3 md:flex-row md:items-start">
-        <SelectionCard
-          day={day}
-          booking={selected}
-          entry={selectedEntry}
-          incident={incident}
-          facilityFilter={facilityFilter}
-          now={openedAt}
-          lane={selectedLane}
-          onShowBooking={setDetailsId}
-          onCancelBooking={(booking) => {
-            setNotice(null);
-            setCancelTarget(booking);
-          }}
-        />
-
-        {columns.some((f) => lanes.has(f.facilityId)) && (
-          <section className="flex min-w-0 flex-1 flex-col gap-2.5 rounded-xl bg-[#e7f2ef] p-4 leading-[1.4] text-primary">
-            <p className="text-lg">Bazin · {POOL_LANES} culoare independente</p>
-            <p className="text-[13px]">
-              Fiecare culoar poate avea o singură rezervare într-un interval de 60 minute. Maximum {POOL_LANES} rezervări
-              simultane în bazin.
-            </p>
-            {poolFacility ? (
-              <p className="text-xs">
-                Anularea eliberează doar culoarul rezervat. O închidere completă a bazinului blochează toate cele{" "}
-                {POOL_LANES} culoare.
-              </p>
-            ) : (
-              <p className="text-xs">
-                Alege „Vezi culoarele” sau facilitatea Bazin pentru a vedea rezervările și disponibilitatea pe fiecare culoar.
-              </p>
-            )}
-          </section>
-        )}
-      </div>
+      {/* Sub calendar: ce conține intervalul selectat și acțiunile. */}
+      <SelectionCard
+        cell={selectedCell}
+        facilityName={facility?.name ?? ""}
+        incidentCodes={incidentCodes(loaded?.schedules)}
+        formQuery={formQuery}
+        now={loaded?.at ?? 0}
+        onShowBooking={setDetailsId}
+        onCancelBooking={(booking) => {
+          setNotice(null);
+          setCancelTarget(booking);
+        }}
+      />
     </>
   );
+}
+
+/** Codurile incidentelor active din săptămână (ex. „INC-204”), după id. */
+function incidentCodes(schedules: Map<string, AdminSchedule> | undefined): Map<string, string> {
+  const codes = new Map<string, string>();
+  for (const schedule of schedules?.values() ?? []) {
+    if (schedule.activeIncident) codes.set(schedule.activeIncident.id, schedule.activeIncident.code);
+  }
+  return codes;
 }
 
 /** Statusurile în care o rezervare mai poate fi anulată de administrator. */
 const CANCELLABLE: readonly AdminBooking["status"][] = ["confirmed", "in_verification", "awaiting_transfer"];
 
+const primary = "rounded-[7px] bg-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90";
+
 /**
- * Cardul de sub orar: detaliile elementului selectat în grilă și acțiunile lui.
- *   - rezervare       → „Vezi detaliile rezervării”, „Anulează rezervarea”
+ * Cardul de sub calendar: tot ce conține intervalul selectat și acțiunile.
  *   - activitate USV  → „Editează activitatea” (doar dacă nu s-a încheiat)
  *   - blocare         → „Deblocare anticipată”, „Istoric intervenție”
- * Pentru o rezervare activă apare și „Anulează rezervarea” (anulare administrativă).
+ *   - rezervare       → „Vezi detaliile rezervării”, „Anulează rezervarea” (dacă e activă)
+ * La bazin, un interval poate avea mai multe rezervări: apar toate, una sub alta.
  * Id-urile vin de la server, sunt verificate în api.ts și codificate în adrese.
  */
 function SelectionCard(props: {
-  day: string;
-  booking: AdminBooking | null;
-  entry: ScheduleEntry | null;
-  incident: ActiveIncident | null;
-  facilityFilter: string | null;
+  cell: WeekCell | null;
+  facilityName: string;
+  incidentCodes: Map<string, string>;
+  /** Ziua și facilitatea, pentru adresele formularelor („?zi=…&facilitate=…”). */
+  formQuery: string;
   now: number;
-  /** Culoarul rezervării selectate (doar în vederea bazinului). */
-  lane: number | null;
   /** Deschide fereastra „Detaliile rezervării” pentru rezervarea dată. */
   onShowBooking: (bookingId: string) => void;
   /** Deschide fereastra „Anulează rezervarea” pentru rezervarea dată. */
   onCancelBooking: (booking: AdminBooking) => void;
 }) {
-  const { day, booking, entry, incident, facilityFilter, now, lane, onShowBooking, onCancelBooking } = props;
-  const query = new URLSearchParams(facilityFilter ? { zi: day, facilitate: facilityFilter } : { zi: day }).toString();
-  const primary = "rounded-[7px] bg-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90";
+  const { cell, facilityName, incidentCodes, formQuery, now, onShowBooking, onCancelBooking } = props;
 
-  // Activitate USV selectată.
-  if (entry?.activityId) {
-    const base = `/admin/orar/activitati/${encodeURIComponent(entry.activityId)}`;
-    const ended = Date.parse(entry.endTime) <= now;
+  if (!cell) {
     return (
-      <Card className="flex min-w-0 flex-1 flex-col gap-2.5 p-4 leading-[1.4]">
-        <p className="text-[10px] font-bold text-primary">ACTIVITATE USV SELECTATĂ</p>
-        <p className="text-lg text-heading">
-          {entry.title} · {entry.facilityName}
-        </p>
+      <Card className="flex min-w-0 flex-col gap-2.5 p-4 leading-[1.4]">
+        <p className="text-[10px] font-bold text-primary">INTERVAL SELECTAT</p>
         <p className="text-sm text-muted">
-          {/* Sursa (ex. „Eveniment USV · Clubul Sportiv Universitar”) include deja tipul; altfel afișăm tipul. */}
-          {formatDayMonth(day)} · {formatTimeRange(entry.startTime, entry.endTime)} ·{" "}
-          {entry.source || BLOCK_STYLES[entry.blockType].label}
+          Alege din calendar un interval cu o rezervare, o activitate USV sau o blocare ca să vezi detaliile și acțiunile.
         </p>
-        <div className="mt-1 flex flex-wrap gap-3">
-          {/* O activitate încheiată nu se mai poate edita. */}
-          {ended ? (
-            <p className="text-xs text-muted">Activitatea s-a încheiat; nu mai poate fi editată.</p>
-          ) : (
-            <Link to={`${base}?${query}&mod=editare`} className={primary}>
-              Editează activitatea
-            </Link>
-          )}
-        </div>
       </Card>
     );
   }
 
-  // Blocare (reparație / igienizare) selectată.
-  if (entry?.incidentId) {
-    const base = `/admin/orar/incidente/${encodeURIComponent(entry.incidentId)}`;
-    const ended = Date.parse(entry.endTime) <= now;
-    const code = incident && incident.id === entry.incidentId ? incident.code : null;
-    return (
-      <Card className="flex min-w-0 flex-1 flex-col gap-2.5 p-4 leading-[1.4]">
-        <p className="text-[10px] font-bold text-primary">BLOCARE SELECTATĂ</p>
-        <p className="text-lg text-heading">
-          {entry.title} · {entry.facilityName}
-        </p>
-        <p className="text-sm text-muted">
-          {formatDayMonth(day)} · {formatTimeRange(entry.startTime, entry.endTime)}
-          {code ? ` · ${code}` : entry.source ? ` · ${entry.source}` : ""}
-          {ended && " · încheiată"}
-        </p>
-        <div className="mt-1 flex flex-wrap gap-3">
-          {!ended && (
-            <Link to={`${base}?${query}`} className={primary}>
-              Deblocare anticipată
-            </Link>
-          )}
-          <Link to={`${base}?${query}&fila=istoric`} className={ended ? primary : toolButton}>
-            Istoric intervenție
-          </Link>
-        </div>
-      </Card>
-    );
-  }
-
-  // Rezervare selectată sau nimic selectat.
+  const { slot, entries, bookings } = cell;
+  const date = bucharestParts(slot.startTime).date;
   return (
-    <Card className="flex min-w-0 flex-1 flex-col gap-2.5 p-4 leading-[1.4]">
-      <p className="text-[10px] font-bold text-primary">REZERVARE SELECTATĂ</p>
-      {booking ? (
-        <>
-          {/* La bazin: „Nume · Culoar N” (ca în Figma); altfel numele facilității. */}
-          <p className="text-lg text-heading">
-            {booking.userName ?? "Rezervare"} · {lane ? `Culoar ${lane}` : booking.facilityName}
+    <Card className="flex min-w-0 flex-col gap-3 p-4 leading-[1.4]">
+      <p className="text-[10px] font-bold text-primary">INTERVAL SELECTAT</p>
+      <p className="text-lg text-heading">
+        {facilityName} · {formatDayMonth(date)} · {formatTimeRange(slot.startTime, slot.endTime)}
+      </p>
+
+      {entries.map((entry) => {
+        const ended = Date.parse(entry.endTime) <= now;
+        const code = entry.incidentId ? incidentCodes.get(entry.incidentId) : null;
+        return (
+          <div key={`${entry.activityId ?? entry.incidentId ?? ""}-${entry.startTime}`} className="flex flex-col gap-2 border-t border-[#dde5e2] pt-3">
+            <p className="text-[10px] font-bold text-muted">{entry.activityId ? "ACTIVITATE USV" : "BLOCARE"}</p>
+            <p className="text-sm text-heading">{entry.title}</p>
+            <p className="text-sm text-muted">
+              {formatTimeRange(entry.startTime, entry.endTime)} · {code ?? entry.source ?? BLOCK_LABEL[entry.blockType]}
+              {ended && " · încheiată"}
+            </p>
+            <div className="flex flex-wrap gap-3">
+              {entry.activityId &&
+                (ended ? (
+                  <p className="text-xs text-muted">Activitatea s-a încheiat; nu mai poate fi editată.</p>
+                ) : (
+                  <Link to={`/admin/orar/activitati/${encodeURIComponent(entry.activityId)}?${formQuery}&mod=editare`} className={primary}>
+                    Editează activitatea
+                  </Link>
+                ))}
+              {entry.incidentId && (
+                <>
+                  {!ended && (
+                    <Link to={`/admin/orar/incidente/${encodeURIComponent(entry.incidentId)}?${formQuery}`} className={primary}>
+                      Deblocare anticipată
+                    </Link>
+                  )}
+                  <Link
+                    to={`/admin/orar/incidente/${encodeURIComponent(entry.incidentId)}?${formQuery}&fila=istoric`}
+                    className={ended ? primary : toolButton}
+                  >
+                    Istoric intervenție
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {bookings.map((booking) => (
+        <div key={booking.id} className="flex flex-col gap-2 border-t border-[#dde5e2] pt-3">
+          <p className="text-[10px] font-bold text-muted">REZERVARE</p>
+          <p className="text-sm text-heading">
+            {booking.userName ?? "Rezervare"} · {booking.code}
           </p>
           <p className="text-sm text-muted">
-            {formatDayMonth(day)} · {formatTimeRange(booking.startTime, booking.endTime)} · {BOOKING_STATUS[booking.status]}
+            {formatTimeRange(booking.startTime, booking.endTime)} · {BOOKING_STATUS[booking.status]}
           </p>
-        </>
-      ) : (
-        <p className="text-sm text-muted">
-          Alege o rezervare, o activitate USV sau o blocare din orar ca să vezi detaliile și acțiunile.
-        </p>
-      )}
-      <div className="mt-1 flex flex-wrap gap-3">
-        {/* Activ doar cu o rezervare selectată: deschide fereastra cu detalii, istoric și cotă. */}
-        <button
-          type="button"
-          disabled={!booking}
-          title={booking ? undefined : "Alege mai întâi o rezervare din orar"}
-          onClick={() => booking && onShowBooking(booking.id)}
-          className="rounded-[7px] bg-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          Vezi detaliile rezervării
-        </button>
-        {/* Anulare administrativă: doar pentru rezervările active care nu s-au încheiat. */}
-        {booking && CANCELLABLE.includes(booking.status) && Date.parse(booking.endTime) > now && (
-          <button
-            type="button"
-            onClick={() => onCancelBooking(booking)}
-            className="rounded-[7px] border border-[#f0c9c3] bg-white px-3 py-2 text-xs font-semibold text-[#ac443c] hover:bg-[#fcedea]"
-          >
-            Anulează rezervarea
-          </button>
-        )}
-      </div>
+          <div className="flex flex-wrap gap-3">
+            <button type="button" onClick={() => onShowBooking(booking.id)} className={primary}>
+              Vezi detaliile rezervării
+            </button>
+            {/* Anulare administrativă: doar pentru rezervările active care nu s-au încheiat. */}
+            {CANCELLABLE.includes(booking.status) && Date.parse(booking.endTime) > now && (
+              <button
+                type="button"
+                onClick={() => onCancelBooking(booking)}
+                className="rounded-[7px] border border-[#f0c9c3] bg-white px-3 py-2 text-xs font-semibold text-[#ac443c] hover:bg-[#fcedea]"
+              >
+                Anulează rezervarea
+              </button>
+            )}
+          </div>
+        </div>
+      ))}
     </Card>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Button from "../components/common/Button";
 import Modal from "../components/common/Modal";
-import TimeGrid from "../components/booking/TimeGrid";
+import TimeGrid, { TimeGridLegend } from "../components/booking/TimeGrid";
 import { createBooking, type BookingResponse } from "../api/bookings";
 import { ApiError } from "../api/client";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
@@ -234,13 +234,7 @@ export default function FacilityDetailPage() {
             />
           )}
 
-          <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-gray-100 pt-4 text-xs text-muted">
-            <span><i className="mr-1 inline-block h-3 w-3 rounded border border-gray-300 bg-white" />Liber</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-primary" />Selectat</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-gray-200" />Ocupat</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-blue-100" />Activitate USV</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-amber-100" />Mentenanță</span>
-          </div>
+          <TimeGridLegend />
           <p className="mt-3 text-xs text-muted">
             Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării.
           </p>
