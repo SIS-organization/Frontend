@@ -374,7 +374,7 @@ export default function AdminActivityNewPage() {
       <div className="flex flex-col gap-1 rounded-xl bg-[#e7f2ef] px-5 py-4 text-primary">
         <p className="text-[13px] font-semibold">Gestionarea unei activități publicate</p>
         <p className="text-xs">
-          Din înregistrarea din orar: Vezi detalii · Editează activitatea · Anulează activitatea. Anularea eliberează numai
+          Din înregistrarea din orar: Vezi detaliile activității · Editează activitatea; din detalii: Anulează activitatea. Anularea eliberează numai
           intervalele viitoare ale activității selectate.
         </p>
       </div>

@@ -34,6 +34,7 @@ import {
   type ScheduleFacility,
 } from "../api";
 import { BOOKING_STATUS } from "../bookingText";
+import ActivityDetailsDialog from "../components/ActivityDetailsDialog";
 import BookingDetailsDialog from "../components/BookingDetailsDialog";
 import CancelBookingDialog from "../components/CancelBookingDialog";
 import { cellText, hasContent, weekDates, weekFromSchedules, weekStart, type WeekCell } from "../scheduleWeek";
@@ -124,6 +125,9 @@ export default function AdminSchedulePage() {
   const [detailsId, setDetailsId] = useState<string | null>(null);
   // Funcție stabilă: fereastra o folosește într-un efect (Escape / focus).
   const closeDetails = useCallback(() => setDetailsId(null), []);
+  // Fereastra „Detaliile activității” (id-ul activității deschise sau null).
+  const [activityDetailsId, setActivityDetailsId] = useState<string | null>(null);
+  const closeActivityDetails = useCallback(() => setActivityDetailsId(null), []);
   // Rezervarea pentru care e deschisă fereastra „Anulează rezervarea” și mesajul de după anulare.
   const [cancelTarget, setCancelTarget] = useState<AdminBooking | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -380,6 +384,12 @@ export default function AdminSchedulePage() {
 
       {/* Fereastra „Detaliile rezervării” (GET /admin/bookings/{id}); 401 → delogare. */}
       <BookingDetailsDialog bookingId={detailsId} onClose={closeDetails} onUnauthorized={logout} />
+      <ActivityDetailsDialog
+        activityId={activityDetailsId}
+        facilityName={facility?.name ?? ""}
+        onClose={closeActivityDetails}
+        onUnauthorized={logout}
+      />
 
       {/* Fereastra „Anulează rezervarea” (POST /admin/bookings/{id}/cancel). După anulare
           reîncărcăm orarul, ca rezervarea să dispară și intervalul să apară liber. */}
@@ -415,6 +425,7 @@ export default function AdminSchedulePage() {
         formQuery={formQuery}
         now={loaded?.at ?? 0}
         onShowBooking={setDetailsId}
+        onShowActivity={setActivityDetailsId}
         onCancelBooking={(booking) => {
           setNotice(null);
           setCancelTarget(booking);
@@ -440,7 +451,7 @@ const primary = "rounded-[7px] bg-primary px-3 py-2 text-xs font-semibold text-w
 
 /**
  * Cardul de sub calendar: tot ce conține intervalul selectat și acțiunile.
- *   - activitate USV  → „Editează activitatea” (doar dacă nu s-a încheiat)
+ *   - activitate USV  → „Vezi detaliile activității”, „Editează activitatea” (dacă nu s-a încheiat)
  *   - blocare         → „Deblocare anticipată”, „Istoric intervenție”
  *   - rezervare       → „Vezi detaliile rezervării”, „Anulează rezervarea” (dacă e activă)
  * La bazin, un interval poate avea mai multe rezervări: apar toate, una sub alta.
@@ -455,10 +466,12 @@ function SelectionCard(props: {
   now: number;
   /** Deschide fereastra „Detaliile rezervării” pentru rezervarea dată. */
   onShowBooking: (bookingId: string) => void;
+  /** Deschide fereastra „Detaliile activității” pentru activitatea dată. */
+  onShowActivity: (activityId: string) => void;
   /** Deschide fereastra „Anulează rezervarea” pentru rezervarea dată. */
   onCancelBooking: (booking: AdminBooking) => void;
 }) {
-  const { cell, facilityName, incidentCodes, formQuery, now, onShowBooking, onCancelBooking } = props;
+  const { cell, facilityName, incidentCodes, formQuery, now, onShowBooking, onShowActivity, onCancelBooking } = props;
 
   if (!cell) {
     return (
@@ -483,6 +496,7 @@ function SelectionCard(props: {
       {entries.map((entry) => {
         const ended = Date.parse(entry.endTime) <= now;
         const code = entry.incidentId ? incidentCodes.get(entry.incidentId) : null;
+        const activityId = entry.activityId;
         return (
           <div key={`${entry.activityId ?? entry.incidentId ?? ""}-${entry.startTime}`} className="flex flex-col gap-2 border-t border-[#dde5e2] pt-3">
             <p className="text-[10px] font-bold text-muted">{entry.activityId ? "ACTIVITATE USV" : "BLOCARE"}</p>
@@ -492,14 +506,22 @@ function SelectionCard(props: {
               {ended && " · încheiată"}
             </p>
             <div className="flex flex-wrap gap-3">
-              {entry.activityId &&
-                (ended ? (
-                  <p className="text-xs text-muted">Activitatea s-a încheiat; nu mai poate fi editată.</p>
-                ) : (
-                  <Link to={`/admin/orar/activitati/${encodeURIComponent(entry.activityId)}?${formQuery}&mod=editare`} className={primary}>
-                    Editează activitatea
-                  </Link>
-                ))}
+              {/* Activitate USV: detaliile (fereastră, ca la rezervări) mereu; editarea doar dacă nu s-a încheiat. */}
+              {activityId && (
+                <>
+                  <button type="button" onClick={() => onShowActivity(activityId)} className={primary}>
+                    Vezi detaliile activității
+                  </button>
+                  {!ended && (
+                    <Link
+                      to={`/admin/orar/activitati/${encodeURIComponent(activityId)}?${formQuery}&mod=editare`}
+                      className={toolButton}
+                    >
+                      Editează activitatea
+                    </Link>
+                  )}
+                </>
+              )}
               {entry.incidentId && (
                 <>
                   {!ended && (

@@ -2,8 +2,8 @@
 // Se deschide din orar: selectezi un curs / eveniment USV, apoi „Editează
 // activitatea” (adresa primește „?mod=editare”, deci pagina pornește în editare).
 //
-// Meniul activității are trei acțiuni, conform Swagger:
-//   - Vezi detalii          → GET    /admin/activities/{id} (formular doar de citit)
+// Pagina pornește cu detaliile activității (GET /admin/activities/{id}, formular doar de citit),
+// deschise din orar cu „Vezi detaliile activității”. Meniul activității are două acțiuni, conform Swagger:
 //   - Editează activitatea  → PUT    /admin/activities/{id}
 //       Serverul reverifică intervalul. Dacă noul interval are rezervări (409),
 //       le arătăm și cerem confirmarea explicită (resolveConflicts: true).
@@ -82,7 +82,7 @@ export default function AdminActivityManagePage() {
         setActivity(loaded);
         setForm(formFromActivity(loaded));
         setFacilities(list);
-        // O activitate anulată sau încheiată nu se poate edita: rămânem la „Vezi detalii”.
+        // O activitate anulată sau încheiată nu se poate edita: rămânem la detalii (doar de citit).
         if (loaded.status === "cancelled" || lastEnd(loaded) <= openedAt) setMode("view");
       })
       .catch((err: unknown) => {
@@ -242,7 +242,6 @@ export default function AdminActivityManagePage() {
 
   const timeRange = formatTimeRange(activity.startTime, activity.endTime);
   const menuItems: { mode: Mode; label: string; disabled: boolean }[] = [
-    { mode: "view", label: "Vezi detalii", disabled: false },
     { mode: "edit", label: "Editează activitatea", disabled: locked },
     { mode: "cancel", label: "Anulează activitatea", disabled: locked },
   ];
@@ -251,7 +250,7 @@ export default function AdminActivityManagePage() {
     <>
       {header}
 
-      {/* Fila activă; acțiunile (detalii, editare, anulare) sunt în cardul „Meniu activitate”. */}
+      {/* Fila activă; acțiunile (editare, anulare) sunt în cardul „Meniu activitate”. */}
       <div className="flex text-xs font-semibold">
         <span className="rounded-lg border border-primary bg-primary px-3 py-2.5 text-white sm:w-[190px]">
           Detalii și editare
@@ -423,7 +422,7 @@ export default function AdminActivityManagePage() {
       <div className="flex flex-col gap-1 rounded-xl bg-[#e7f2ef] px-5 py-4 text-primary">
         <p className="text-[13px] font-semibold">Anularea activității eliberează intervalul</p>
         <p className="text-xs">
-          Din înregistrarea din orar: Vezi detalii · Editează activitatea · Anulează activitatea. Anularea eliberează numai
+          Din înregistrarea din orar: Vezi detaliile activității · Editează activitatea; aici: Anulează activitatea. Anularea eliberează numai
           intervalele viitoare ale activității selectate.
         </p>
       </div>
