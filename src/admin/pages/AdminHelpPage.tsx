@@ -37,7 +37,6 @@ const WHERE: { title: string; path: string; description: string }[] = [
     path: "jurnal",
     description: "Urmărește acțiunile administrative și notificările trimise; vezi alertele nereușite.",
   },
-  { title: "Cont și preferințe", path: "cont", description: "Gestionează contul de administrator și preferințele de notificare." },
 ];
 
 /** Mesajul pentru administrator, după eroarea primită de la server. */
