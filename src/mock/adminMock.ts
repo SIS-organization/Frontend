@@ -10,6 +10,7 @@
 //   GET / PUT / DELETE /admin/activities/{activityId}
 //   GET /admin/incidents, POST /admin/incidents/preview, POST /admin/incidents
 //   GET /admin/incidents/{id}, GET /admin/incidents/{id}/log, POST /admin/incidents/{id}/reopen
+//   GET /admin/reports/summary, GET /admin/reports/export (CSV)
 // Se comportă ca backend-ul: fără token → 401, alt rol decât administrator → 403,
 // date invalide → 400 / 422, suprapuneri → 409. Răspunsurile au forma din Swagger.
 //
@@ -1284,6 +1285,97 @@ function exportBookings(query: URLSearchParams, facilityId: string | null) {
 }
 
 // ---------------------------------------------------------------------------
+// Rapoarte de activitate (GET /admin/reports/summary, /admin/reports/export)
+// ---------------------------------------------------------------------------
+
+/** Cea mai lungă perioadă acceptată (ca pe server: un an). */
+const MAX_REPORT_DAYS = 366;
+
+/**
+ * GET /admin/reports/summary — ca pe server: rezervările care încep în perioadă
+ * (viitoare / finalizate / anulate), pe facilități, și închiderile care încep în perioadă.
+ * Doar numere, fără date personale.
+ */
+function reportSummary(query: URLSearchParams, facilityId: string | null) {
+  const from = query.get("from");
+  const to = query.get("to");
+  if (!validDate(from) || !validDate(to)) fail(400, "VALIDATION_ERROR", "Parametrii from și to sunt obligatorii (YYYY-MM-DD).");
+  if (to < from) fail(400, "VALIDATION_ERROR", "Data `to` nu poate fi înaintea datei `from`.");
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
+  if (days > MAX_REPORT_DAYS) fail(400, "VALIDATION_ERROR", `Perioada poate avea cel mult ${MAX_REPORT_DAYS} de zile.`);
+
+  const now = Date.now();
+  const counts = new Map<string, { upcoming: number; completed: number; cancelled: number }>();
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    for (const b of bookingsOn(d)) {
+      if (facilityId && b.facility.id !== facilityId) continue;
+      const row = counts.get(b.facility.id) ?? { upcoming: 0, completed: 0, cancelled: 0 };
+      if (b.status === "cancelled") row.cancelled += 1;
+      else if (b.status === "rejected") continue;
+      else if (Date.parse(b.endTime) > now) row.upcoming += 1;
+      else row.completed += 1;
+      counts.set(b.facility.id, row);
+    }
+  }
+  const byFacility = facilities
+    .map((f) => facilityIds[f.id])
+    .filter((id) => !facilityId || id === facilityId)
+    .map((id) => {
+      const c = counts.get(id) ?? { upcoming: 0, completed: 0, cancelled: 0 };
+      return { facilityId: id, facilityName: facilityName(id), ...c, total: c.upcoming + c.completed + c.cancelled };
+    });
+  const closures = [...incidents.values()].filter(
+    (i) => (!facilityId || i.facilityId === facilityId) && i.start.slice(0, 10) >= from && i.start.slice(0, 10) <= to,
+  );
+  const sum = (pick: (r: (typeof byFacility)[number]) => number) => byFacility.reduce((total, r) => total + pick(r), 0);
+  return {
+    period: { from, to },
+    totals: {
+      registered: sum((r) => r.total),
+      upcomingConfirmed: sum((r) => r.upcoming),
+      completed: sum((r) => r.completed),
+      cancelled: sum((r) => r.cancelled),
+    },
+    byFacility,
+    maintenance: {
+      closures: closures.length,
+      bookingsCancelled: closures.reduce((t, i) => t + i.affectedBookings, 0),
+      quotasRefunded: closures.reduce((t, i) => t + i.quotasRefunded, 0),
+      usersNotified: closures.reduce((t, i) => t + i.notifiedUsers, 0),
+    },
+    note: "Date agregate, fără informații personale.",
+  };
+}
+
+/** GET /admin/reports/export — raportul ca CSV (ca pe server; `pdf` / `xlsx` → 400). */
+function exportReport(query: URLSearchParams, facilityId: string | null) {
+  const format = query.get("format");
+  if (format !== "csv" && format !== "pdf" && format !== "xlsx") fail(400, "VALIDATION_ERROR", "Format necunoscut.");
+  // Fișierele PDF și XLSX le generează backend-ul real; mock-ul produce doar CSV.
+  if (format !== "csv") fail(400, "VALIDATION_ERROR", "Fără backend se poate descărca doar CSV; PDF și XLSX vin de la server.");
+  const report = reportSummary(query, facilityId);
+  const { from, to } = report.period;
+  const row = (cells: unknown[]) => cells.map(csvCell).join(";");
+  const lines = [
+    row(["Raport de activitate", `${from} – ${to}`]),
+    "",
+    row(["Facilitate", "Viitoare", "Finalizate", "Anulate", "Total"]),
+    ...report.byFacility.map((r) => row([r.facilityName, r.upcoming, r.completed, r.cancelled, r.total])),
+    row(["Total", report.totals.upcomingConfirmed, report.totals.completed, report.totals.cancelled, report.totals.registered]),
+    "",
+    row(["Închideri de mentenanță", "Rezervări anulate", "Cote restituite", "Utilizatori anunțați"]),
+    row([report.maintenance.closures, report.maintenance.bookingsCancelled, report.maintenance.quotasRefunded, report.maintenance.usersNotified]),
+    "",
+    row([report.note]),
+  ];
+  return {
+    content: `\uFEFF${lines.join("\r\n")}`,
+    filename: `raport-activitate-${from}-${to}.csv`,
+    type: "text/csv;charset=utf-8",
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Utilizatori (directorul de administrare)
 // ---------------------------------------------------------------------------
 
@@ -1662,6 +1754,8 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/bookings" && method === "GET") return listBookings(query, facilityId);
   if (route === "/admin/bookings/export" && method === "GET") return exportBookings(query, facilityId);
   if (route === "/admin/waitlist" && method === "GET") return listWaitlist(query, facilityId);
+  if (route === "/admin/reports/summary" && method === "GET") return reportSummary(query, facilityId);
+  if (route === "/admin/reports/export" && method === "GET") return exportReport(query, facilityId);
   if (route === "/admin/users" && method === "GET") return listUsers(query);
   if (route === "/admin/users/export" && method === "GET") return exportUsers(query);
 

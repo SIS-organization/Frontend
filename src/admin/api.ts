@@ -1345,3 +1345,100 @@ export async function getRules(signal?: AbortSignal): Promise<PlatformRules> {
     },
   };
 }
+
+// ===========================================================================
+// Rapoarte de activitate — /admin/reports
+// ===========================================================================
+
+/** Rezervările unei facilități din perioada raportului. */
+export type ReportFacilityRow = {
+  facilityId: string;
+  facilityName: string;
+  upcoming: number;
+  completed: number;
+  cancelled: number;
+  total: number;
+};
+
+/** Raportul de activitate (`ReportSummary` din contract): doar numere agregate. */
+export type ReportSummary = {
+  from: string;
+  to: string;
+  totals: { registered: number; upcomingConfirmed: number; completed: number; cancelled: number };
+  byFacility: ReportFacilityRow[];
+  maintenance: { closures: number; bookingsCancelled: number; quotasRefunded: number; usersNotified: number };
+  note: string | null;
+};
+
+/** Filtrele raportului: perioada (obligatorie) și, opțional, o facilitate. */
+export type ReportQuery = { from: string; to: string; facilityId: string | null };
+
+/** Un număr întreg ≥ 0 (altfel 0): contoarele nu pot fi negative sau fracționare. */
+function reportCount(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 10_000_000 ? value : 0;
+}
+
+/** Parametrii raportului, verificați înainte de a ajunge în adresă. */
+function reportParams(params: ReportQuery): URLSearchParams {
+  requireDate(params.from);
+  requireDate(params.to);
+  if (params.to < params.from) throw new Error("Interval de date invalid.");
+  const query = new URLSearchParams({ from: params.from, to: params.to });
+  if (params.facilityId) {
+    if (!identifier(params.facilityId)) throw new Error("Facilitate invalidă.");
+    query.set("facilityId", params.facilityId);
+  }
+  return query;
+}
+
+/** GET /admin/reports/summary — raportul pe perioadă (și facilitate). */
+export async function getReportSummary(params: ReportQuery, signal?: AbortSignal): Promise<ReportSummary> {
+  const raw = await apiRequest<unknown>(`/admin/reports/summary?${reportParams(params).toString()}`, "GET", undefined, {}, { signal });
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru raport.");
+  const totals = isObject(raw.totals) ? raw.totals : {};
+  const maintenance = isObject(raw.maintenance) ? raw.maintenance : {};
+  const byFacility = list(raw.byFacility).flatMap((item): ReportFacilityRow[] => {
+    if (!isObject(item)) return [];
+    const facilityId = identifier(item.facilityId);
+    const facilityName = text(item.facilityName);
+    if (!facilityId || !facilityName) return [];
+    return [
+      {
+        facilityId,
+        facilityName,
+        upcoming: reportCount(item.upcoming),
+        completed: reportCount(item.completed),
+        cancelled: reportCount(item.cancelled),
+        total: reportCount(item.total),
+      },
+    ];
+  });
+  return {
+    from: params.from,
+    to: params.to,
+    totals: {
+      registered: reportCount(totals.registered),
+      upcomingConfirmed: reportCount(totals.upcomingConfirmed),
+      completed: reportCount(totals.completed),
+      cancelled: reportCount(totals.cancelled),
+    },
+    byFacility,
+    maintenance: {
+      closures: reportCount(maintenance.closures),
+      bookingsCancelled: reportCount(maintenance.bookingsCancelled),
+      quotasRefunded: reportCount(maintenance.quotasRefunded),
+      usersNotified: reportCount(maintenance.usersNotified),
+    },
+    note: text(raw.note),
+  };
+}
+
+/** Formatele de export din contract (`format` la GET /admin/reports/export). */
+export type ReportFormat = "csv" | "pdf" | "xlsx";
+
+/** GET /admin/reports/export — fișierul raportului (aceleași filtre). */
+export async function exportReport(params: ReportQuery & { format: ReportFormat }) {
+  const query = reportParams(params);
+  query.set("format", params.format);
+  return apiDownload(`/admin/reports/export?${query.toString()}`);
+}
