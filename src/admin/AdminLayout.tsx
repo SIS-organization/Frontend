@@ -221,11 +221,6 @@ export default function AdminLayout() {
 
         <footer className="flex flex-col gap-2 px-5 py-4 text-[10px] text-muted md:flex-row md:justify-between md:px-10">
           <span>© 2026 USV Sport · Universitatea „Ștefan cel Mare” din Suceava</span>
-          <span className="flex gap-5">
-            <span>Regulament</span>
-            <span>Confidențialitate</span>
-            <span>Contact</span>
-          </span>
         </footer>
       </div>
     </div>
