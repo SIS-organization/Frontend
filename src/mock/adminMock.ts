@@ -25,7 +25,7 @@ import { facilityIds } from "./apiMock";
 import { facilities } from "./data";
 
 /** Numele canalelor, ca în interfață (descrierea intrării „Notificare retrimisă”). */
-const MOCK_CHANNEL_LABEL: Record<string, string> = { sms: "SMS", push: "Push", email: "E-mail", in_app: "În aplicație" };
+const MOCK_CHANNEL_LABEL: Record<string, string> = { email: "E-mail", in_app: "În aplicație" };
 
 
 const TIMEZONE = "Europe/Bucharest";
@@ -119,7 +119,8 @@ const INCIDENT_TITLE: Record<IncidentType, string> = {
   equipment_failure: "Defecțiune echipament",
   maintenance: "Mentenanță",
 };
-const CHANNELS = ["push", "email", "sms", "in_app"];
+// Canalele de notificare: doar în aplicație și pe e-mail.
+const CHANNELS = ["in_app", "email"];
 
 type MockIncident = {
   id: string;
@@ -199,7 +200,7 @@ function ensureDay(date: string) {
         affectedBookings: repair ? 2 : 0,
         quotasRefunded: repair ? 2 : 0,
         notifiedUsers: repair ? 2 : 0,
-        channels: ["push", "email"],
+        channels: ["in_app", "email"],
         createdAt,
         log: [
           {
@@ -215,7 +216,7 @@ function ensureDay(date: string) {
                 occurredAt: createdAt,
                 type: "notification_sent",
                 title: "2 persoane notificate",
-                description: "Alerte trimise prin push și e-mail; cotele au fost restituite.",
+                description: "Alerte trimise în aplicație și pe e-mail; cotele au fost restituite.",
               }]
             : []),
         ],
@@ -606,7 +607,7 @@ function parseIncidentBody(raw: unknown) {
   if (endMs <= Date.now()) fail(422, "INVALID_TIME_RANGE", "Intervalul s-a încheiat deja.");
   if (startMs < Date.now() - 3_600_000) fail(422, "INVALID_TIME_RANGE", "Începutul nu poate fi în trecut.");
   if ((endMs - startMs) / 3_600_000 > MAX_BLOCK_HOURS) fail(422, "INVALID_TIME_RANGE", "O blocare durează cel mult 7 zile.");
-  const channels = Array.isArray(raw.notifyChannels) ? raw.notifyChannels : ["push", "email"];
+  const channels = Array.isArray(raw.notifyChannels) ? raw.notifyChannels : ["in_app", "email"];
   if (channels.some((c) => typeof c !== "string" || !CHANNELS.includes(c))) fail(400, "VALIDATION_ERROR", "Canal de notificare necunoscut.");
   return {
     facilityId: facilityId as string,
@@ -1788,7 +1789,7 @@ function exportAuditLog(query: URLSearchParams) {
 type MockDelivery = {
   id: string;
   notificationId: string;
-  channel: "push" | "email" | "sms" | "in_app";
+  channel: "email" | "in_app";
   status: "queued" | "sent" | "delivered" | "retrying" | "failed";
   reference: string;
   attempts: number;
@@ -1806,8 +1807,8 @@ function seedDeliveries() {
   const iso = (offsetMinutes: number) => new Date(now + offsetMinutes * 60_000).toISOString();
   const rows: MockDelivery[] = [
     { id: "dlv-1", notificationId: "ntf-1", channel: "email", status: "retrying", reference: `USV-${today().slice(5, 7)}${today().slice(8, 10)}-042`, attempts: 2, lastError: "Serverul de e-mail nu a răspuns la timp.", nextAttemptAt: iso(1), createdAt: iso(-30) },
-    { id: "dlv-2", notificationId: "ntf-2", channel: "sms", status: "delivered", reference: "INC-204", attempts: 1, lastError: null, nextAttemptAt: null, createdAt: iso(-140) },
-    { id: "dlv-3", notificationId: "ntf-3", channel: "push", status: "delivered", reference: "INC-204", attempts: 1, lastError: null, nextAttemptAt: null, createdAt: iso(-140) },
+    { id: "dlv-2", notificationId: "ntf-2", channel: "email", status: "delivered", reference: "INC-204", attempts: 1, lastError: null, nextAttemptAt: null, createdAt: iso(-140) },
+    { id: "dlv-3", notificationId: "ntf-3", channel: "email", status: "delivered", reference: "INC-204", attempts: 1, lastError: null, nextAttemptAt: null, createdAt: iso(-145) },
   ];
   for (const row of rows) deliveries.set(row.id, row);
 }

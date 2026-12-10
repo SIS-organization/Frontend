@@ -62,8 +62,10 @@ const REASON_MAX = 300;
 const MAX_DAYS = 7;
 /** Cât așteptăm după ultima modificare înainte de calculul impactului (ms). */
 const PREVIEW_DELAY = 400;
-/** Canalele afișate în Figma; „În aplicație” e mereu inclus de server. */
-const SHOWN_CHANNELS: Channel[] = ["sms", "push", "email"];
+/** Canalele de notificare: „În aplicație” e mereu inclus (notificarea însăși), „E-mail” se poate opri. */
+const SHOWN_CHANNELS: Channel[] = ["in_app", "email"];
+/** Canalul care nu se poate opri. */
+const FIXED_CHANNEL: Channel = "in_app";
 
 
 type BlockForm = {
@@ -313,7 +315,9 @@ export default function AdminBlockFacilityPage() {
     });
   };
 
+  /** Pornește / oprește un canal; „În aplicație” rămâne mereu pornit. */
   const toggleChannel = (channel: Channel) =>
+    channel !== FIXED_CHANNEL &&
     update(
       "channels",
       form.channels.includes(channel) ? form.channels.filter((c) => c !== channel) : [...form.channels, channel],
@@ -658,13 +662,16 @@ export default function AdminBlockFacilityPage() {
                 <div className="flex flex-wrap gap-2">
                   {SHOWN_CHANNELS.map((channel) => {
                     const on = form.channels.includes(channel);
+                    const fixed = channel === FIXED_CHANNEL;
                     return (
                       <button
                         key={channel}
                         type="button"
                         aria-pressed={on}
+                        disabled={fixed}
+                        title={fixed ? "Notificarea în aplicație se trimite mereu." : undefined}
                         onClick={() => toggleChannel(channel)}
-                        className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold ${on ? "bg-white text-primary" : "text-muted line-through"}`}
+                        className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold disabled:cursor-default ${on ? "bg-white text-primary" : "text-muted line-through"}`}
                       >
                         {on && <CheckIcon className="size-3" />}
                         {CHANNEL_LABEL[channel]}
@@ -674,8 +681,8 @@ export default function AdminBlockFacilityPage() {
                 </div>
                 {shown("channels") && <p className="text-xs text-[#ac443c]">{shown("channels")}</p>}
                 <p className="text-[11px]">
-                  Alertele se trimit automat persoanelor afectate pe canalele alese. Dacă serviciul nu răspunde, livrarea
-                  este reîncercată automat.
+                  Persoanele afectate primesc alerta în aplicație și, dacă e bifat, pe e-mail. Dacă serviciul de e-mail
+                  nu răspunde, livrarea este reîncercată automat.
                 </p>
               </div>
 

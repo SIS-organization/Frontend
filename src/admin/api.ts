@@ -579,10 +579,13 @@ export const INCIDENT_TYPE_LABEL: Record<IncidentType, string> = {
   maintenance: "Mentenanță generală",
 };
 
-/** Canalele prin care sunt anunțate persoanele afectate. */
-export type Channel = "sms" | "push" | "email" | "in_app";
-const CHANNELS: readonly Channel[] = ["sms", "push", "email", "in_app"];
-export const CHANNEL_LABEL: Record<Channel, string> = { sms: "SMS", push: "Push", email: "E-mail", in_app: "În aplicație" };
+/**
+ * Canalele prin care sunt anunțate persoanele afectate: doar în aplicație și pe e-mail.
+ * Alte valori primite de la server (ex. `sms`, `push`) sunt ignorate la validare.
+ */
+export type Channel = "email" | "in_app";
+const CHANNELS: readonly Channel[] = ["in_app", "email"];
+export const CHANNEL_LABEL: Record<Channel, string> = { in_app: "În aplicație", email: "E-mail" };
 
 /** Corpul pentru previzualizare și creare (`IncidentCreate` din contract). */
 export type IncidentInput = {
