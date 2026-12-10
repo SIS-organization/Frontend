@@ -23,6 +23,12 @@ type Props = {
    * Textul este afișat ca text simplu de React (nu poate rula cod).
    */
   cellLabel?: (slot: SlotCell) => string | null;
+  /**
+   * Pe câte rânduri (ore) se întinde celula. Implicit 1. Administratorul unește
+   * orele consecutive ale aceleiași activități / blocări într-o singură celulă;
+   * orele acoperite de celula unită primesc 0 (nu se mai desenează separat).
+   */
+  rowSpan?: (slot: SlotCell) => number;
 };
 
 type CellKey = SlotStatus | "selected" | "unavailable";
@@ -70,7 +76,7 @@ function dateLabel(date: string) {
   });
 }
 
-export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, canSelect = bookable, cellLabel }: Props) {
+export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, canSelect = bookable, cellLabel, rowSpan }: Props) {
   const slotTimes = Array.from(
     new Set(days.flatMap((day) => day.slots.map((slot) => localTime(slot.startTime, timezone)))),
   ).sort();
@@ -78,19 +84,29 @@ export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, 
   return (
     <div className="overflow-x-auto">
       <div className="grid min-w-[650px] grid-cols-[52px_repeat(7,minmax(72px,1fr))] gap-1 text-xs">
-        <div />
-        {days.map((day) => (
-          <div key={day.date} className="pb-1 text-center font-medium capitalize text-muted">
+        {/* Fiecare celulă are rândul și coloana fixate (rândul 1 = zilele, coloana 1 = orele),
+            ca o celulă unită pe mai multe ore să nu împingă celelalte celule. */}
+        <div style={{ gridRow: 1, gridColumn: 1 }} />
+        {days.map((day, dayIndex) => (
+          <div key={day.date} className="pb-1 text-center font-medium capitalize text-muted" style={{ gridRow: 1, gridColumn: dayIndex + 2 }}>
             {dateLabel(day.date)}
           </div>
         ))}
 
-        {slotTimes.map((time) => (
+        {slotTimes.map((time, timeIndex) => (
           <Fragment key={time}>
-            <div className="flex items-center text-muted">{time}</div>
-            {days.map((day) => {
+            <div className="flex items-center text-muted" style={{ gridRow: timeIndex + 2, gridColumn: 1 }}>
+              {time}
+            </div>
+            {days.map((day, dayIndex) => {
               const slot = day.slots.find((item) => localTime(item.startTime, timezone) === time);
-              if (!slot) return <div key={`${day.date}-${time}`} aria-hidden="true" />;
+              if (!slot) return null;
+              const span = Math.max(0, Math.min(rowSpan?.(slot) ?? 1, slotTimes.length - timeIndex));
+              if (span === 0) return null; // ora face parte dintr-o celulă unită de deasupra
+              const placement = { gridRow: `${timeIndex + 2} / span ${span}`, gridColumn: dayIndex + 2 };
+              // Ora de sfârșit a celulei unite (ultima oră acoperită), pentru cititoarele de ecran.
+              const last = span > 1 ? day.slots.find((item) => localTime(item.startTime, timezone) === slotTimes[timeIndex + span - 1]) : null;
+              const range = last ? `${time}–${localTime(last.endTime, timezone)}` : time;
 
               const isSelected = selectedStartTime === slot.startTime;
               const selectable = canSelect(slot);
@@ -100,7 +116,7 @@ export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, 
                   ? "unavailable"
                   : slot.status;
               const statusLabel = cellLabel?.(slot) ?? (slot.bookedByMe ? "Rezervarea ta" : labels[key]);
-              const ariaLabel = `${dateLabel(day.date)}, ${time}, ${statusLabel}${slot.label ? `, ${slot.label}` : ""}`;
+              const ariaLabel = `${dateLabel(day.date)}, ${range}, ${statusLabel}${slot.label ? `, ${slot.label}` : ""}`;
               // Un interval ocupat sau blocat care se poate apăsa (administrator) primește
               // cursorul de click; unul care nu se poate apăsa, cursorul „interzis”.
               const cursor = !selectable && !isSelected ? "cursor-not-allowed" : key === "free" || isSelected ? "" : "cursor-pointer hover:brightness-95";
@@ -114,6 +130,7 @@ export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, 
                   aria-pressed={isSelected}
                   title={slot.waitlistAvailable ? "Lista de așteptare este disponibilă" : slot.label ?? undefined}
                   onClick={() => onSelect(day.date, slot)}
+                  style={placement}
                   className={`min-h-10 rounded border px-1 text-[10px] leading-tight break-words ${styles[key]} ${cursor}`}
                 >
                   {statusLabel}

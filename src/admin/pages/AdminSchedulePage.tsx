@@ -366,6 +366,8 @@ export default function AdminSchedulePage() {
               // Administratorul poate apăsa orice interval cu rezervări sau blocări.
               canSelect={(slot) => hasContent(week.cells.get(slot.startTime))}
               cellLabel={(slot) => cellText(week.cells.get(slot.startTime), facility.capacity)}
+              // Orele consecutive ale aceleiași activități / blocări apar ca o singură celulă.
+              rowSpan={(slot) => week.cells.get(slot.startTime)?.span ?? 1}
             />
           )}
           {!loading && !loaded?.error && facilities.length === 0 && (
@@ -475,7 +477,7 @@ function SelectionCard(props: {
     <Card className="flex min-w-0 flex-col gap-3 p-4 leading-[1.4]">
       <p className="text-[10px] font-bold text-primary">INTERVAL SELECTAT</p>
       <p className="text-lg text-heading">
-        {facilityName} · {formatDayMonth(date)} · {formatTimeRange(slot.startTime, slot.endTime)}
+        {facilityName} · {formatDayMonth(date)} · {formatTimeRange(slot.startTime, cell.endTime)}
       </p>
 
       {entries.map((entry) => {

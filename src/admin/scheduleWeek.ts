@@ -11,10 +11,19 @@ import { bucharestIso, shiftDate } from "./time";
 /** Ce se află într-un interval al calendarului (pentru cardul de selecție). */
 export type WeekCell = {
   slot: SlotCell;
-  /** Rezervările din interval (la bazin pot fi mai multe, câte una pe culoar). */
+  /** Rezervările din interval (la bazin pot fi mai multe, câte una pe culoar; la o
+   * celulă unită, cele din toate orele ei). */
   bookings: AdminBooking[];
   /** Cursurile, evenimentele și blocările care acoperă intervalul. */
   entries: ScheduleEntry[];
+  /**
+   * Pe câte ore se întinde celula în calendar: orele consecutive ale aceleiași
+   * activități / blocări (fără rezervări) se unesc într-o singură celulă.
+   * 0 = ora face parte din celula unită de deasupra.
+   */
+  span: number;
+  /** Sfârșitul celulei unite (al ultimei ore acoperite). */
+  endTime: string;
 };
 
 export type ScheduleWeek = {
@@ -73,6 +82,7 @@ export function buildWeek(params: {
 
   const days = dates.map((date) => {
     const slots: SlotCell[] = [];
+    const dayCells: WeekCell[] = [];
     for (let hour = facility.openingHour; hour < facility.closingHour; hour += 1) {
       const startTime = bucharestIso(date, hour);
       const endTime = bucharestIso(date, hour + 1);
@@ -94,8 +104,11 @@ export function buildWeek(params: {
         bookable: status === "free",
       };
       slots.push(slot);
-      cells.set(startTime, { slot, bookings: inSlot, entries: covering });
+      const cell: WeekCell = { slot, bookings: inSlot, entries: covering, span: 1, endTime };
+      cells.set(startTime, cell);
+      dayCells.push(cell);
     }
+    mergeRuns(dayCells);
     return {
       date,
       open: `${String(facility.openingHour).padStart(2, "0")}:00`,
@@ -104,6 +117,39 @@ export function buildWeek(params: {
     };
   });
   return { days, cells };
+}
+
+/** Identitatea blocărilor dintr-o celulă (aceleași blocări = aceeași cheie). */
+function entriesKey(cell: WeekCell): string {
+  return cell.entries.map((e) => `${e.activityId ?? ""}|${e.incidentId ?? ""}|${e.startTime}|${e.endTime}|${e.title}`).join(";");
+}
+
+/**
+ * Unește orele consecutive dintr-o zi care au exact aceleași blocări (aceeași
+ * activitate USV sau aceeași închidere) și aceeași stare: prima oră primește
+ * `span` = numărul de ore, celelalte `span` = 0. Rezervările rămase sub blocare
+ * (ex. dinaintea ei) trec în celula unită, ca să apară în cardul de selecție.
+ */
+function mergeRuns(cells: WeekCell[]): void {
+  let head: WeekCell | null = null;
+  for (const cell of cells) {
+    const mergeable = cell.entries.length > 0;
+    if (
+      head &&
+      mergeable &&
+      head.slot.status === cell.slot.status &&
+      entriesKey(head) === entriesKey(cell) &&
+      head.endTime === cell.slot.startTime
+    ) {
+      const merged = head;
+      merged.span += 1;
+      merged.endTime = cell.slot.endTime;
+      merged.bookings = [...merged.bookings, ...cell.bookings.filter((b) => !merged.bookings.includes(b))];
+      cell.span = 0;
+      continue;
+    }
+    head = mergeable ? cell : null;
+  }
 }
 
 /**
