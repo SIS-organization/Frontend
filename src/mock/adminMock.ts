@@ -11,6 +11,7 @@
 //   GET /admin/incidents, POST /admin/incidents/preview, POST /admin/incidents
 //   GET /admin/incidents/{id}, GET /admin/incidents/{id}/log, POST /admin/incidents/{id}/reopen
 //   GET /admin/reports/summary, GET /admin/reports/export (CSV)
+//   GET /admin/audit-log/export (CSV), GET /admin/notification-deliveries[/{id}], POST .../{id}/retry
 // Se comportă ca backend-ul: fără token → 401, alt rol decât administrator → 403,
 // date invalide → 400 / 422, suprapuneri → 409. Răspunsurile au forma din Swagger.
 //
@@ -22,6 +23,9 @@ import { ApiError, type HttpMethod } from "../api/client";
 import { mockRoleForToken } from "./authMock";
 import { facilityIds } from "./apiMock";
 import { facilities } from "./data";
+
+/** Numele canalelor, ca în interfață (descrierea intrării „Notificare retrimisă”). */
+const MOCK_CHANNEL_LABEL: Record<string, string> = { sms: "SMS", push: "Push", email: "E-mail", in_app: "În aplicație" };
 
 
 const TIMEZONE = "Europe/Bucharest";
@@ -1629,7 +1633,16 @@ const AUDIT_TYPES = [
   "maintenance_closure", "booking_cancelled", "quota_refunded", "notification_sent", "notification_failed",
   "notification_retried", "reservation_confirmed", "activity_created", "activity_updated", "activity_cancelled",
   "facility_reopened", "user_access_changed", "user_profile_viewed",
+  "facility_created", "facility_updated", "facility_deactivated", "preferences_updated",
 ];
+
+/** Rezultatul afișat pentru intrările din jurnalul incidentelor. */
+const INCIDENT_RESULT: Record<string, string> = {
+  maintenance_closure: "Blocare aplicată",
+  booking_cancelled: "Rezervări anulate",
+  notification_sent: "Notificări trimise",
+  facility_reopened: "Facilitate redeschisă",
+};
 
 /** „Sală fitness · 26 nov., 18:00–19:00” — descrierea unei rezervări în jurnal. */
 function bookingSummary(b: MockBooking) {
@@ -1711,6 +1724,19 @@ function auditLog(query: URLSearchParams, facilityId: string | null) {
   for (let d = addDays(day, -DEFAULT_SPAN); d <= addDays(day, DEFAULT_SPAN); d = addDays(d, 1)) {
     for (const b of bookingsOn(d)) all.push(...auditForBooking(b));
   }
+  // Jurnalul fiecărei închideri (blocare aplicată, rezervări anulate, notificări trimise).
+  for (const i of incidents.values()) {
+    for (const entry of i.log) {
+      all.push({
+        ...entry,
+        id: entry.id.startsWith(i.id) ? entry.id : `${i.id}-${entry.id}`,
+        actor: ADMIN_ACTOR,
+        facilityId: i.facilityId,
+        reference: i.code,
+        result: INCIDENT_RESULT[entry.type] ?? entry.title,
+      } as (typeof all)[number]);
+    }
+  }
   const items = all
     .filter((e) => Date.parse(e.occurredAt) <= now)
     .filter((e) => !actorId || e.actor.id === actorId)
@@ -1726,6 +1752,110 @@ function auditLog(query: URLSearchParams, facilityId: string | null) {
     totalPages: Math.max(1, Math.ceil(items.length / pageSize)),
     items: items.slice(start, start + pageSize),
   };
+}
+
+/** GET /admin/audit-log/export — jurnalul unei zile, CSV (contractul are doar `date`). */
+function exportAuditLog(query: URLSearchParams) {
+  const format = query.get("format") ?? "csv";
+  if (format !== "csv") fail(400, "VALIDATION_ERROR", "Fără backend se poate descărca doar CSV.");
+  const date = query.get("date");
+  if (date && !validDate(date)) fail(400, "VALIDATION_ERROR", "Parametrul date trebuie să fie o dată YYYY-MM-DD.");
+  const rows: Array<Record<string, unknown>> = [];
+  for (let page = 1; page <= 100; page += 1) {
+    const pageQuery = new URLSearchParams({ page: String(page), pageSize: "100" });
+    if (date) pageQuery.set("date", date);
+    const result = auditLog(pageQuery, null);
+    rows.push(...(result.items as Array<Record<string, unknown>>));
+    if (page >= result.totalPages) break;
+  }
+  const header = ["Moment", "Tip", "Eveniment", "Descriere", "Autor", "Referință", "Rezultat"];
+  const lines = rows.map((e) =>
+    [e.occurredAt, e.type, e.title, e.description, (e.actor as { name?: string } | null)?.name ?? "", e.reference, e.result]
+      .map(csvCell)
+      .join(";"),
+  );
+  return {
+    content: `\uFEFF${[header.map(csvCell).join(";"), ...lines].join("\r\n")}`,
+    filename: `jurnal-${date ?? today()}.csv`,
+    type: "text/csv;charset=utf-8",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Livrarea notificărilor (GET /admin/notification-deliveries, retry)
+// ---------------------------------------------------------------------------
+
+type MockDelivery = {
+  id: string;
+  notificationId: string;
+  channel: "push" | "email" | "sms" | "in_app";
+  status: "queued" | "sent" | "delivered" | "retrying" | "failed";
+  reference: string;
+  attempts: number;
+  lastError: string | null;
+  nextAttemptAt: string | null;
+  createdAt: string;
+};
+
+const deliveries = new Map<string, MockDelivery>();
+
+/** Livrările de azi: un reminder pe e-mail în reîncercare și alerte deja livrate. */
+function seedDeliveries() {
+  if (deliveries.size > 0) return;
+  const now = Date.now();
+  const iso = (offsetMinutes: number) => new Date(now + offsetMinutes * 60_000).toISOString();
+  const rows: MockDelivery[] = [
+    { id: "dlv-1", notificationId: "ntf-1", channel: "email", status: "retrying", reference: `USV-${today().slice(5, 7)}${today().slice(8, 10)}-042`, attempts: 2, lastError: "Serverul de e-mail nu a răspuns la timp.", nextAttemptAt: iso(1), createdAt: iso(-30) },
+    { id: "dlv-2", notificationId: "ntf-2", channel: "sms", status: "delivered", reference: "INC-204", attempts: 1, lastError: null, nextAttemptAt: null, createdAt: iso(-140) },
+    { id: "dlv-3", notificationId: "ntf-3", channel: "push", status: "delivered", reference: "INC-204", attempts: 1, lastError: null, nextAttemptAt: null, createdAt: iso(-140) },
+  ];
+  for (const row of rows) deliveries.set(row.id, row);
+}
+
+function findDelivery(id: string): MockDelivery {
+  seedDeliveries();
+  const delivery = deliveries.get(id);
+  if (!delivery) fail(404, "NOT_FOUND", "Livrarea nu există.");
+  return delivery;
+}
+
+/** GET /admin/notification-deliveries — cele mai noi primele, cu `pendingRetryCount`. */
+function listDeliveries(query: URLSearchParams) {
+  seedDeliveries();
+  const status = query.get("status");
+  const items = [...deliveries.values()]
+    .filter((d) => !status || d.status === status)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return {
+    page: 1,
+    pageSize: 100,
+    totalItems: items.length,
+    totalPages: 1,
+    pendingRetryCount: [...deliveries.values()].filter((d) => d.status === "retrying" || d.status === "queued").length,
+    items,
+  };
+}
+
+/** POST /admin/notification-deliveries/{id}/retry — retrimite acum; 409 dacă e deja livrată. */
+function retryDelivery(id: string) {
+  const delivery = findDelivery(id);
+  if (delivery.status === "delivered" || delivery.status === "sent") fail(409, "ALREADY_DELIVERED", "Notificarea a fost deja livrată.");
+  delivery.status = "sent";
+  delivery.attempts += 1;
+  delivery.lastError = null;
+  delivery.nextAttemptAt = null;
+  accessChanges.push({
+    id: `log-retry-${delivery.id}-${delivery.attempts}`,
+    occurredAt: new Date().toISOString(),
+    type: "notification_retried",
+    title: "Notificare retrimisă",
+    description: `${delivery.reference} · ${MOCK_CHANNEL_LABEL[delivery.channel] ?? delivery.channel}`,
+    actor: ADMIN_ACTOR,
+    facilityId: null,
+    reference: delivery.reference,
+    result: "Retrimisă",
+  });
+  return delivery;
 }
 
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
@@ -1760,6 +1890,13 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/users/export" && method === "GET") return exportUsers(query);
 
   if (route === "/admin/audit-log" && method === "GET") return auditLog(query, facilityId);
+  if (route === "/admin/audit-log/export" && method === "GET") return exportAuditLog(query);
+  if (route === "/admin/notification-deliveries" && method === "GET") return listDeliveries(query);
+  const deliveryRoute = /^\/admin\/notification-deliveries\/([A-Za-z0-9_-]{1,64})(\/retry)?$/.exec(route);
+  if (deliveryRoute) {
+    if (!deliveryRoute[2] && method === "GET") return findDelivery(deliveryRoute[1]);
+    if (deliveryRoute[2] && method === "POST") return retryDelivery(deliveryRoute[1]);
+  }
 
   // /admin/users/{userId}[/bookings]: id-ul trebuie să aibă forma permisă.
   const userRoute = /^\/admin\/users\/([A-Za-z0-9_-]{1,64})(\/bookings)?$/.exec(route);

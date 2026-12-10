@@ -24,13 +24,13 @@ export type AdminSection = {
 };
 
 // Meniul din stânga, în ordinea din Figma („Administrare · Baza sportivă”).
-// Momentan sunt implementate „Orar și incidente”, „Rezervări”, „Utilizatori”, „Rapoarte” și „Ajutor și regulament”.
+// Momentan sunt implementate „Orar și incidente”, „Rezervări”, „Utilizatori”, „Rapoarte”, „Jurnal și notificări” și „Ajutor și regulament”.
 export const adminSections: AdminSection[] = [
   { path: "orar", label: "Orar și incidente", Icon: CalendarRangeIcon, ready: true },
   { path: "rezervari", label: "Rezervări", Icon: ClipboardListIcon, ready: true },
   { path: "utilizatori", label: "Utilizatori", Icon: UsersIcon, ready: true },
   { path: "rapoarte", label: "Rapoarte", Icon: ChartIcon, ready: true },
-  { path: "jurnal", label: "Jurnal și notificări", Icon: ClipboardListIcon, ready: false },
+  { path: "jurnal", label: "Jurnal și notificări", Icon: ClipboardListIcon, ready: true },
   { path: "cont", label: "Cont și preferințe", Icon: ShieldCheckIcon, ready: false },
 ];
 

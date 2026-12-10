@@ -1179,8 +1179,13 @@ export type AuditEventType =
   | "activity_cancelled"
   | "facility_reopened"
   | "user_access_changed"
-  | "user_profile_viewed";
-const AUDIT_EVENT_TYPES: readonly AuditEventType[] = [
+  | "user_profile_viewed"
+  // Tipuri noi pe server (administrarea facilităților și preferințele, KAN-82 / KAN-83).
+  | "facility_created"
+  | "facility_updated"
+  | "facility_deactivated"
+  | "preferences_updated";
+export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = [
   "maintenance_closure",
   "booking_cancelled",
   "quota_refunded",
@@ -1194,7 +1199,32 @@ const AUDIT_EVENT_TYPES: readonly AuditEventType[] = [
   "facility_reopened",
   "user_access_changed",
   "user_profile_viewed",
+  "facility_created",
+  "facility_updated",
+  "facility_deactivated",
+  "preferences_updated",
 ];
+
+/** Denumirea fiecărui tip de eveniment (filtrul „Tip” și intrările fără titlu). */
+export const AUDIT_EVENT_LABEL: Record<AuditEventType, string> = {
+  maintenance_closure: "Închidere de mentenanță",
+  booking_cancelled: "Rezervare anulată",
+  quota_refunded: "Cotă restituită",
+  notification_sent: "Notificare trimisă",
+  notification_failed: "Notificare eșuată",
+  notification_retried: "Notificare retrimisă",
+  reservation_confirmed: "Rezervare confirmată",
+  activity_created: "Activitate adăugată",
+  activity_updated: "Activitate modificată",
+  activity_cancelled: "Activitate anulată",
+  facility_reopened: "Facilitate redeschisă",
+  user_access_changed: "Acces modificat",
+  user_profile_viewed: "Profil consultat",
+  facility_created: "Facilitate adăugată",
+  facility_updated: "Facilitate actualizată",
+  facility_deactivated: "Facilitate dezactivată",
+  preferences_updated: "Preferințe actualizate",
+};
 
 /** O intrare din jurnal (`AuditLogEntry` din contract), cu valorile verificate. */
 export type AuditEntry = {
@@ -1204,6 +1234,8 @@ export type AuditEntry = {
   title: string | null;
   description: string | null;
   actorName: string | null;
+  /** Facilitatea implicată, dacă există. */
+  facilityId: string | null;
   /** Codul obiectului afectat (ex. „USV-1126-184”, „INC-204”). */
   reference: string | null;
   result: string | null;
@@ -1229,6 +1261,7 @@ function parseAuditEntry(raw: unknown): AuditEntry | null {
     title: text(raw.title),
     description: text(raw.description),
     actorName: isObject(raw.actor) ? text(raw.actor.name) : null,
+    facilityId: identifier(raw.facilityId),
     reference: text(raw.reference),
     result: text(raw.result),
   };
@@ -1236,10 +1269,18 @@ function parseAuditEntry(raw: unknown): AuditEntry | null {
 
 /**
  * GET /admin/audit-log — o pagină din jurnal. Cu `actorId` primești doar acțiunile
- * făcute de acel cont (în profil: rezervările și anulările persoanei).
+ * făcute de acel cont (în profil: rezervările și anulările persoanei); cu `date`,
+ * `type` și `facilityId`, doar evenimentele zilei / tipului / facilității alese.
  */
 export async function getAuditLog(
-  params: { actorId?: string | null; page: number; pageSize: number },
+  params: {
+    actorId?: string | null;
+    date?: string | null;
+    type?: AuditEventType | null;
+    facilityId?: string | null;
+    page: number;
+    pageSize: number;
+  },
   signal?: AbortSignal,
 ): Promise<AuditPage> {
   if (!Number.isInteger(params.page) || params.page < 1) throw new Error("Pagină invalidă.");
@@ -1248,6 +1289,18 @@ export async function getAuditLog(
   if (params.actorId) {
     if (!identifier(params.actorId)) throw new Error("Identificator invalid.");
     query.set("actorId", params.actorId);
+  }
+  if (params.date) {
+    requireDate(params.date);
+    query.set("date", params.date);
+  }
+  if (params.type) {
+    if (!AUDIT_EVENT_TYPES.includes(params.type)) throw new Error("Tip de eveniment invalid.");
+    query.set("type", params.type);
+  }
+  if (params.facilityId) {
+    if (!identifier(params.facilityId)) throw new Error("Facilitate invalidă.");
+    query.set("facilityId", params.facilityId);
   }
   const raw = await apiRequest<unknown>(`/admin/audit-log?${query.toString()}`, "GET", undefined, {}, { signal });
   if (!isObject(raw)) throw new Error("Răspuns invalid pentru jurnalul de acțiuni.");
@@ -1260,6 +1313,101 @@ export async function getAuditLog(
     totalItems: count(raw.totalItems),
     totalPages: Math.max(1, count(raw.totalPages)),
   };
+}
+
+/** GET /admin/audit-log/export — jurnalul unei zile, ca fișier CSV (contractul are doar `date`). */
+export async function exportAuditLog(date: string) {
+  requireDate(date);
+  return apiDownload(`/admin/audit-log/export?${new URLSearchParams({ date, format: "csv" }).toString()}`);
+}
+
+// ===========================================================================
+// Livrarea notificărilor — /admin/notification-deliveries (coada de reîncercare)
+// ===========================================================================
+
+// `Channel` și `CHANNELS` sunt cele de la incidente (mai sus în fișier).
+export type DeliveryStatus = "queued" | "sent" | "delivered" | "retrying" | "failed";
+const DELIVERY_STATUSES: readonly DeliveryStatus[] = ["queued", "sent", "delivered", "retrying", "failed"];
+
+/** Starea unei livrări, pe înțeles. */
+export const DELIVERY_STATUS_LABEL: Record<DeliveryStatus, string> = {
+  queued: "În așteptare",
+  sent: "Trimisă",
+  delivered: "Livrată",
+  retrying: "În reîncercare",
+  failed: "Eșuată",
+};
+
+/** Livrările care încă nu au ajuns la destinatar (coada de reîncercare). */
+export const PENDING_DELIVERY: readonly DeliveryStatus[] = ["queued", "retrying", "failed"];
+
+/** O livrare (`NotificationDelivery` din contract), cu valorile verificate. */
+export type NotificationDelivery = {
+  id: string;
+  notificationId: string | null;
+  channel: Channel | null;
+  status: DeliveryStatus;
+  reference: string | null;
+  attempts: number;
+  lastError: string | null;
+  nextAttemptAt: string | null;
+  createdAt: string | null;
+};
+
+export type DeliveriesPage = {
+  items: NotificationDelivery[];
+  totalItems: number;
+  /** Câte alerte așteaptă reîncercarea (`pendingRetryCount`). */
+  pendingRetryCount: number;
+};
+
+function parseDelivery(raw: unknown): NotificationDelivery | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const status = oneOf(raw.status, DELIVERY_STATUSES);
+  if (!id || !status) return null;
+  return {
+    id,
+    notificationId: identifier(raw.notificationId),
+    channel: oneOf(raw.channel, CHANNELS),
+    status,
+    reference: text(raw.reference),
+    attempts: count(raw.attempts),
+    lastError: text(raw.lastError),
+    nextAttemptAt: dateTime(raw.nextAttemptAt),
+    createdAt: dateTime(raw.createdAt),
+  };
+}
+
+/** GET /admin/notification-deliveries — livrările (prima pagină, cele mai noi). */
+export async function getNotificationDeliveries(signal?: AbortSignal): Promise<DeliveriesPage> {
+  const raw = await apiRequest<unknown>("/admin/notification-deliveries?page=1&pageSize=100", "GET", undefined, {}, { signal });
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru livrarea notificărilor.");
+  return {
+    items: list(raw.items)
+      .map(parseDelivery)
+      .filter((d): d is NotificationDelivery => d !== null),
+    totalItems: count(raw.totalItems),
+    pendingRetryCount: count(raw.pendingRetryCount),
+  };
+}
+
+/** GET /admin/notification-deliveries/{id} — detaliile unei livrări. */
+export async function getNotificationDelivery(id: string, signal?: AbortSignal): Promise<NotificationDelivery> {
+  if (!identifier(id)) throw new Error("Identificator invalid.");
+  const raw = await apiRequest<unknown>(`/admin/notification-deliveries/${encodeURIComponent(id)}`, "GET", undefined, {}, { signal });
+  const delivery = parseDelivery(raw);
+  if (!delivery) throw new Error("Răspuns invalid pentru livrare.");
+  return delivery;
+}
+
+/** POST /admin/notification-deliveries/{id}/retry — „Reîncearcă acum”. */
+export async function retryNotificationDelivery(id: string): Promise<NotificationDelivery> {
+  if (!identifier(id)) throw new Error("Identificator invalid.");
+  const raw = await apiRequest<unknown>(`/admin/notification-deliveries/${encodeURIComponent(id)}/retry`, "POST");
+  const delivery = parseDelivery(raw);
+  if (!delivery) throw new Error("Răspuns invalid pentru livrare.");
+  return delivery;
 }
 
 // ===========================================================================
