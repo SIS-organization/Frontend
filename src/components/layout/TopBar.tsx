@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { ChevronDownIcon } from "../common/AppIcons";
+import LogoutConfirmDialog from "../common/LogoutConfirmDialog";
 import { useAuth } from "../../context/useAuth";
 import { useNow } from "../../hooks/useNow";
 import { longDate } from "../../utils/dates";
@@ -12,11 +13,12 @@ export default function TopBar() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const today = useNow(60_000);
   const community = user?.role === "guest" ? "Public extern" : "Comunitatea USV";
 
   const handleLogout = () => {
-    setMenuOpen(false);
+    setConfirmLogout(false);
     logout();
     navigate("/login", { replace: true });
   };
@@ -48,7 +50,10 @@ export default function TopBar() {
               <p className="truncate px-3 py-2 text-xs text-muted">{user?.name}</p>
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setConfirmLogout(true);
+                }}
                 className="w-full rounded-lg px-3 py-2 text-left text-sm text-heading hover:bg-bg"
               >
                 Deconectare
@@ -72,6 +77,12 @@ export default function TopBar() {
           </NavLink>
         ))}
       </nav>
+      <LogoutConfirmDialog
+        open={confirmLogout}
+        name={user?.name}
+        onCancel={() => setConfirmLogout(false)}
+        onConfirm={handleLogout}
+      />
     </header>
   );
 }
