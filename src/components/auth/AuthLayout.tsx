@@ -1,11 +1,14 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import campusPhoto from "../../assets/login-campus.jpg";
+import HelpDialog from "../common/HelpDialog";
 import { ArrowUpRightIcon, DumbbellIcon, PulseIcon, TargetIcon, VolleyballIcon, WavesIcon } from "./LoginIcons";
 
 const sportIcons = [DumbbellIcon, WavesIcon, TargetIcon, VolleyballIcon];
 
 // Cadrul comun al paginilor de autentificare: antetul, fotografia din campus și subsolul.
 export default function AuthLayout({ children }: { children: ReactNode }) {
+  const [helpOpen, setHelpOpen] = useState(false);
+
   return (
     <div className="flex min-h-screen flex-col bg-bg">
       <header className="flex h-20 shrink-0 items-center justify-between border-b border-black/10 bg-white px-5 md:px-12">
@@ -22,7 +25,11 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
         <div className="flex items-center gap-8 text-xs">
           <span className="hidden text-muted md:inline">Universitatea „Ștefan cel Mare” din Suceava</span>
           <span className="hidden h-5 w-px bg-black/10 md:block" />
-          <button type="button" className="flex items-center gap-1 font-semibold text-primary hover:underline">
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            className="flex items-center gap-1 font-semibold text-primary hover:underline"
+          >
             Ai nevoie de ajutor?
             <ArrowUpRightIcon className="size-3" />
           </button>
@@ -73,14 +80,11 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
         </section>
       </main>
 
-      <footer className="flex flex-col gap-2 px-5 py-6 text-[11px] text-muted md:flex-row md:justify-between md:px-12">
+      <footer className="px-5 py-6 text-[11px] text-muted md:px-12">
         <span>© 2026 USV Sport. Universitatea „Ștefan cel Mare” din Suceava.</span>
-        <span className="flex gap-4">
-          <span>Regulament</span>
-          <span>Confidențialitate</span>
-          <span>Contact</span>
-        </span>
       </footer>
+
+      <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </div>
   );
 }
