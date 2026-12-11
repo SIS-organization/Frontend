@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon } from "../components/auth/LoginIcons";
+import BookingDetailsDialog from "../components/booking/BookingDetailsDialog";
 import CancelBookingDialog from "../components/booking/CancelBookingDialog";
 import QuotaCard from "../components/booking/QuotaCard";
 import WaitlistCard from "../components/booking/WaitlistCard";
@@ -64,7 +65,7 @@ function StatusPill({ status }: { status: Booking["status"] }) {
   );
 }
 
-function HistoryTable({ items }: { items: Booking[] }) {
+function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (booking: Booking) => void }) {
   if (items.length === 0) {
     return <p className="rounded-2xl border border-black/10 bg-white p-6 text-sm text-muted">Nu ai încă rezervări în istoric.</p>;
   }
@@ -90,7 +91,11 @@ function HistoryTable({ items }: { items: Booking[] }) {
                 <StatusPill status={b.status} />
               </td>
               <td className="px-5 py-5 text-right">
-                <button type="button" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
+                <button
+                  type="button"
+                  onClick={() => onDetails(b)}
+                  className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                >
                   Detalii
                   <ArrowUpRightIcon className="size-3" />
                 </button>
@@ -111,6 +116,7 @@ export default function MyBookingsPage() {
   const [toCancel, setToCancel] = useState<{ booking: Booking; canCancel: boolean } | null>(null);
   const [releasingId, setReleasingId] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<{ text: string; error?: boolean } | null>(null);
+  const [details, setDetails] = useState<Booking | null>(null);
 
   const upcoming = bookings
     .filter((b) => b.status === "upcoming")
@@ -262,7 +268,11 @@ export default function MyBookingsPage() {
                         </div>
                       </div>
                       <div className="mt-6 flex flex-wrap gap-3 border-t border-black/10 pt-6">
-                        <button type="button" className="h-9 rounded-lg bg-primary px-3.5 text-[13px] font-semibold text-white hover:opacity-90">
+                        <button
+                          type="button"
+                          onClick={() => setDetails(featured)}
+                          className="h-9 rounded-lg bg-primary px-3.5 text-[13px] font-semibold text-white hover:opacity-90"
+                        >
                           Vezi detalii
                         </button>
                         {isBookingInProgress(featured, now) && (
@@ -323,7 +333,11 @@ export default function MyBookingsPage() {
                       </p>
                     </div>
                     <StatusPill status={b.status} />
-                    <button type="button" className="inline-flex items-center gap-1 text-[13px] font-semibold text-primary hover:underline">
+                    <button
+                      type="button"
+                      onClick={() => setDetails(b)}
+                      className="inline-flex items-center gap-1 text-[13px] font-semibold text-primary hover:underline"
+                    >
                       Detalii
                       <ArrowUpRightIcon className="size-3" />
                     </button>
@@ -340,7 +354,7 @@ export default function MyBookingsPage() {
             </>
           )}
 
-          {tab === "history" && <HistoryTable items={history} />}
+          {tab === "history" && <HistoryTable items={history} onDetails={setDetails} />}
 
           {tab === "waitlist" &&
             (waitlist.length === 0 ? (
@@ -366,9 +380,23 @@ export default function MyBookingsPage() {
             <h2 className="text-[22px] text-heading">Istoric recent</h2>
             <span className="text-[12px] text-muted">{monthYearLabel(now)}</span>
           </div>
-          <HistoryTable items={history.slice(0, 5)} />
+          <HistoryTable items={history.slice(0, 5)} onDetails={setDetails} />
         </section>
       )}
+
+      <BookingDetailsDialog
+        bookingId={details?.id ?? null}
+        onClose={() => setDetails(null)}
+        onCancel={
+          details?.status === "upcoming"
+            ? () => {
+                const booking = details;
+                setDetails(null);
+                openCancelDialog(booking);
+              }
+            : undefined
+        }
+      />
 
       <CancelBookingDialog
         booking={toCancel?.booking ?? null}

@@ -4,6 +4,7 @@ import { apiRequest } from "./client";
 
 export type Money = { amount: number; currency: "RON" };
 export type PriceTier = "reduced" | "full";
+export type CancellationSource = "user" | "administrator" | "maintenance" | "university_activity" | "system";
 export type PaymentStatus = "pending" | "succeeded" | "failed" | "expired" | "cancelled" | "refunded";
 
 export type PriceQuote = {
@@ -23,6 +24,17 @@ export type PaymentSummary = {
   status: PaymentStatus;
   amount: Money;
   paidAt?: string | null;
+  refundedAmount?: Money | null;
+};
+
+export type Refund = {
+  id: number | string;
+  amount: Money;
+  initiatedBy: CancellationSource;
+  reason?: string | null;
+  status: "pending" | "succeeded" | "failed";
+  createdAt: string;
+  completedAt?: string | null;
 };
 
 export type Payment = PaymentSummary & {
@@ -35,11 +47,17 @@ export type Payment = PaymentSummary & {
   failureMessage?: string | null;
   expiresAt?: string | null;
   receiptNumber?: string | null;
+  refunds?: Refund[];
+  createdAt?: string;
 };
 
 export function getPriceQuote(facilityId: string, startTime: string): Promise<PriceQuote> {
   const query = new URLSearchParams({ facilityId, startTime });
   return apiRequest<PriceQuote>(`/bookings/price-quote?${query.toString()}`);
+}
+
+export function getPayment(paymentId: string | number): Promise<Payment> {
+  return apiRequest<Payment>(`/payments/${encodeURIComponent(String(paymentId))}`);
 }
 
 export function confirmPayment(paymentId: string | number, paymentMethodToken: string, idempotencyKey: string) {

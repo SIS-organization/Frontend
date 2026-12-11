@@ -105,6 +105,8 @@ export function priceNewBooking(booking: BookingResponse, quote: PriceQuote, exp
     method: "card",
     card: null,
     expiresAt,
+    refunds: [],
+    createdAt: new Date().toISOString(),
   });
   booking.status = "pending_payment";
   booking.paymentDueAt = expiresAt;
@@ -157,4 +159,60 @@ export function confirmPayment(paymentId: string, token: string, bookings: Booki
     booking.payment = { id: payment.id, status: "succeeded", amount: payment.amount, paidAt };
   }
   return { ...payment };
+}
+
+/** GET /payments/{id} */
+export function getPayment(paymentId: string): Payment {
+  const payment = payments.get(paymentId);
+  if (!payment) throw new ApiError(`Plata ${paymentId} nu există.`, 404, "NOT_FOUND");
+  return { ...payment, refunds: [...(payment.refunds ?? [])] };
+}
+
+/** Rezervările demo din „Programările mele” sunt deja plătite. */
+export function seedPaidBooking(booking: BookingResponse, facilityNumber: number, token: keyof typeof SUCCESS) {
+  const prices = PRICES[facilityNumber] ?? { full: 35, reduced: 15 };
+  const amount = lei(booking.priceTier === "full" ? prices.full : prices.reduced);
+  const paidAt = booking.createdAt ?? new Date().toISOString();
+  receiptCounter += 1;
+  const id = `pay-${booking.id}`;
+  payments.set(id, {
+    id,
+    bookingId: booking.id,
+    bookingCode: booking.code,
+    priceTier: booking.priceTier ?? "reduced",
+    amount,
+    status: "succeeded",
+    method: "card",
+    card: SUCCESS[token],
+    paidAt,
+    receiptNumber: `CH-${paidAt.slice(0, 4)}-${String(receiptCounter).padStart(6, "0")}`,
+    refunds: [],
+    createdAt: paidAt,
+  });
+  booking.price = amount;
+  booking.payment = { id, status: "succeeded", amount, paidAt };
+}
+
+/** La anulare, plata încasată se rambursează integral (ca `refund_for_cancellation` din backend). */
+export function refundForCancellation(booking: BookingResponse) {
+  const payment = booking.payment ? payments.get(String(booking.payment.id)) : undefined;
+  if (!payment) return;
+  if (payment.status === "pending" || payment.status === "failed") {
+    payment.status = "cancelled";
+  } else if (payment.status === "succeeded") {
+    const now = new Date().toISOString();
+    payment.status = "refunded";
+    payment.refundedAmount = payment.amount;
+    payment.refunds = [
+      ...(payment.refunds ?? []),
+      { id: crypto.randomUUID(), amount: payment.amount, initiatedBy: "user", reason: null, status: "succeeded", createdAt: now, completedAt: now },
+    ];
+  }
+  booking.payment = {
+    id: payment.id,
+    status: payment.status,
+    amount: payment.amount,
+    paidAt: payment.paidAt ?? null,
+    refundedAmount: payment.refundedAmount ?? null,
+  };
 }

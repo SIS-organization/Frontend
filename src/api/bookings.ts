@@ -1,5 +1,5 @@
 import { apiRequest } from "./client";
-import type { Money, PaymentSummary, PriceTier } from "./payments";
+import type { CancellationSource, Money, PaymentSummary, PriceTier } from "./payments";
 
 export type UserQuota = {
   month: string;
@@ -47,6 +47,9 @@ export type BookingResponse = {
   payment?: PaymentSummary | null;
   /** Până când trebuie plătită; după aceea intervalul se eliberează. */
   paymentDueAt?: string | null;
+  cancelledAt?: string | null;
+  cancelledBy?: CancellationSource | null;
+  cancelReason?: string | null;
   cancellableUntil?: string | null;
   canCancel?: boolean;
   canReleaseEarly?: boolean;
