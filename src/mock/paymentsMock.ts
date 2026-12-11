@@ -1,0 +1,160 @@
+import { ApiError, getAuthToken } from "../api/client";
+import type { BookingResponse } from "../api/bookings";
+import type { Money, Payment, PriceQuote } from "../api/payments";
+import { mockRoleForToken } from "./authMock";
+
+// Plățile în modul mock, după regulile din backend (branch-ul lui Iustin):
+//  - prețurile vin din migrarea `2026-12-10_payments.sql` (lei / interval de 60 de minute);
+//  - studenții și cadrele didactice au primele 4 rezervări din lună la preț redus;
+//  - rezervarea nouă așteaptă plata 15 minute, apoi se anulează și intervalul se eliberează;
+//  - tokenurile de test sunt aceleași ca în `payment_processor.py`.
+
+const PRICES: Record<number, { full: number; reduced: number }> = {
+  1: { full: 40, reduced: 15 }, // teren de fotbal
+  2: { full: 25, reduced: 10 }, // sală fitness
+  3: { full: 30, reduced: 12 }, // bazin de înot
+  4: { full: 35, reduced: 15 }, // sală de sport
+};
+const MONTHLY_REDUCED = 4;
+const PAYMENT_TIMEOUT_MINUTES = 15;
+
+const SUCCESS: Record<string, { brand: string; last4: string }> = {
+  tok_visa: { brand: "visa", last4: "4242" },
+  tok_mastercard: { brand: "mastercard", last4: "4444" },
+};
+const DECLINED: Record<string, [string, string]> = {
+  tok_declined: ["card_declined", "Cardul a fost refuzat de bancă."],
+  tok_insufficient_funds: ["insufficient_funds", "Fonduri insuficiente pe card."],
+  tok_expired_card: ["expired_card", "Cardul a expirat."],
+};
+
+const payments = new Map<string, Payment>();
+let receiptCounter = 120;
+
+const lei = (amount: number): Money => ({ amount, currency: "RON" });
+const monthOf = (iso: string) => iso.slice(0, 7);
+
+function hasReducedPrice() {
+  const role = mockRoleForToken(getAuthToken());
+  return role === "student" || role === "professor";
+}
+
+export function priceQuote(
+  facilityNumber: number,
+  facilityId: string,
+  startTime: string,
+  bookings: BookingResponse[],
+): PriceQuote {
+  const prices = PRICES[facilityNumber] ?? { full: 35, reduced: 15 };
+  const reduced = hasReducedPrice();
+  const used = bookings.filter(
+    (booking) =>
+      booking.priceTier === "reduced" &&
+      booking.status !== "cancelled" &&
+      monthOf(booking.startTime) === monthOf(startTime),
+  ).length;
+  const remaining = reduced ? Math.max(0, MONTHLY_REDUCED - used) : null;
+  const tier = remaining ? "reduced" : "full";
+  const note =
+    remaining === null
+      ? "Preț întreg (fără rezervări la preț redus)."
+      : tier === "full"
+        ? "Ai folosit cele 4 rezervări ale lunii la preț redus: preț întreg."
+        : remaining === 1
+          ? "Ultima rezervare din lună la preț redus."
+          : `Preț redus · după aceasta mai ai ${remaining - 1} la preț redus în lună.`;
+
+  return {
+    facilityId,
+    startTime,
+    priceTier: tier,
+    price: lei(tier === "reduced" ? prices.reduced : prices.full),
+    fullPrice: lei(prices.full),
+    reducedPrice: reduced ? lei(prices.reduced) : null,
+    reducedRemaining: remaining,
+    paymentTimeoutMinutes: PAYMENT_TIMEOUT_MINUTES,
+    note,
+  };
+}
+
+/** Fixează prețul unei rezervări noi și, dacă nu e gratuită, îi creează plata `pending`. */
+export function priceNewBooking(booking: BookingResponse, quote: PriceQuote, expectedPrice?: number) {
+  if (expectedPrice !== undefined && expectedPrice !== quote.price.amount) {
+    throw new ApiError(
+      "Prețul s-a schimbat de la afișare. Verifică noul preț și confirmă din nou.",
+      409,
+      "PRICE_CHANGED",
+    );
+  }
+  booking.priceTier = quote.priceTier;
+  booking.price = quote.price;
+  if (quote.price.amount <= 0) {
+    booking.payment = null;
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + PAYMENT_TIMEOUT_MINUTES * 60_000).toISOString();
+  payments.set(id, {
+    id,
+    bookingId: booking.id,
+    bookingCode: booking.code,
+    priceTier: quote.priceTier,
+    amount: quote.price,
+    status: "pending",
+    method: "card",
+    card: null,
+    expiresAt,
+  });
+  booking.status = "pending_payment";
+  booking.paymentDueAt = expiresAt;
+  booking.payment = { id, status: "pending", amount: quote.price, paidAt: null };
+}
+
+/** POST /payments/{id}/confirm */
+export function confirmPayment(paymentId: string, token: string, bookings: BookingResponse[]): Payment {
+  const payment = payments.get(paymentId);
+  if (!payment) throw new ApiError(`Plata ${paymentId} nu există.`, 404, "NOT_FOUND");
+  const booking = bookings.find((item) => item.id === payment.bookingId);
+
+  if (payment.status === "succeeded") {
+    throw new ApiError("Rezervarea este deja plătită.", 409, "PAYMENT_ALREADY_COMPLETED");
+  }
+  const open = payment.status === "pending" || payment.status === "failed";
+  if (open && payment.expiresAt && new Date(payment.expiresAt) <= new Date()) {
+    payment.status = "expired";
+    if (booking) Object.assign(booking, { status: "cancelled", canCancel: false });
+  }
+  if (payment.status !== "pending" && payment.status !== "failed") {
+    throw new ApiError(
+      "Timpul pentru plată a expirat sau rezervarea a fost anulată; intervalul a fost eliberat.",
+      409,
+      "PAYMENT_EXPIRED",
+    );
+  }
+
+  const charge = SUCCESS[token];
+  if (!charge) {
+    const [code, message] = DECLINED[token] ?? ["invalid_payment_method", "Metoda de plată nu este validă."];
+    Object.assign(payment, { status: "failed", failureCode: code, failureMessage: message });
+    if (booking?.payment) booking.payment.status = "failed";
+    throw new ApiError(message, 402, "PAYMENT_DECLINED");
+  }
+
+  receiptCounter += 1;
+  const paidAt = new Date().toISOString();
+  Object.assign(payment, {
+    status: "succeeded",
+    card: charge,
+    failureCode: null,
+    failureMessage: null,
+    paidAt,
+    receiptNumber: `CH-${paidAt.slice(0, 4)}-${String(receiptCounter).padStart(6, "0")}`,
+  });
+  if (booking) {
+    booking.status = "confirmed";
+    booking.paymentDueAt = null;
+    booking.payment = { id: payment.id, status: "succeeded", amount: payment.amount, paidAt };
+  }
+  return { ...payment };
+}

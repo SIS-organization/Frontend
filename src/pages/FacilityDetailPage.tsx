@@ -3,8 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import Button from "../components/common/Button";
 import Modal from "../components/common/Modal";
 import TimeGrid from "../components/booking/TimeGrid";
-import { createBooking, type BookingResponse } from "../api/bookings";
-import { ApiError } from "../api/client";
+import BookingCheckout from "../components/booking/BookingCheckout";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
 
@@ -34,9 +33,8 @@ export default function FacilityDetailPage() {
   const [selected, setSelected] = useState<SelectedSlot>(null);
   const [availabilityVersion, setAvailabilityVersion] = useState(0);
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
-  const [bookingSubmitting, setBookingSubmitting] = useState(false);
-  const [bookingError, setBookingError] = useState<string | null>(null);
-  const [bookingResult, setBookingResult] = useState<BookingResponse | null>(null);
+  const [bookingBusy, setBookingBusy] = useState(false);
+  const [bookingDone, setBookingDone] = useState(false);
   const [bookingSlot, setBookingSlot] = useState<SelectedSlot>(null);
 
   const week = weekDays(offset);
@@ -116,49 +114,21 @@ export default function FacilityDetailPage() {
   }
 
   const timezone = facility.timezone ?? "Europe/Bucharest";
-  const bookingPreview = currentSelection ?? bookingSlot;
   const closeBookingModal = () => {
-    if (bookingSubmitting) return;
+    if (bookingBusy) return;
     setBookingModalOpen(false);
-    setBookingError(null);
     setBookingSlot(null);
-    if (bookingResult) {
-      setSelected(null);
-      setBookingResult(null);
-    }
+    if (bookingDone) setSelected(null);
+    setBookingDone(false);
+  };
+  const refreshAvailability = () => {
+    setSelected(null);
+    setAvailabilityVersion((version) => version + 1);
   };
   const changeWeek = (nextOffset: number) => {
     setOffset(nextOffset);
     setSelected(null);
   };
-  const submitBooking = async () => {
-    if (!currentSelection || bookingSubmitting || bookingResult) return;
-
-    setBookingSlot(currentSelection);
-    setBookingSubmitting(true);
-    setBookingError(null);
-    try {
-      const result = await createBooking({
-        facilityId: facility.id,
-        startTime: currentSelection.slot.startTime,
-        endTime: currentSelection.slot.endTime,
-      });
-      setBookingResult(result);
-      setSelected(null);
-      setAvailabilityVersion((version) => version + 1);
-    } catch (requestError: unknown) {
-      if (requestError instanceof ApiError && requestError.status === 409) {
-        setSelected(null);
-        setAvailabilityVersion((version) => version + 1);
-      }
-      setBookingError(
-        requestError instanceof Error ? requestError.message : "Rezervarea nu a putut fi efectuată.",
-      );
-    } finally {
-      setBookingSubmitting(false);
-    }
-  };
-
   return (
     <>
       <Link to="/" className="text-sm font-medium text-primary underline">Înapoi la facilități</Link>
@@ -260,7 +230,7 @@ export default function FacilityDetailPage() {
                 <Button
                   className="mt-4 w-full"
                   onClick={() => {
-                    setBookingError(null);
+                    setBookingDone(false);
                     setBookingSlot(currentSelection);
                     setBookingModalOpen(true);
                   }}
@@ -283,46 +253,22 @@ export default function FacilityDetailPage() {
       </div>
 
       <Modal
-        open={bookingModalOpen}
+        open={bookingModalOpen && bookingSlot !== null}
         onClose={closeBookingModal}
-        title={bookingResult ? "Rezervare confirmată" : "Confirmă rezervarea"}
+        title={bookingDone ? "Rezervare confirmată" : "Confirmă rezervarea"}
       >
-        {bookingResult ? (
-          <div>
-            <p className="text-sm text-muted">
-              Rezervarea la {bookingResult.facility.name} a fost înregistrată pentru{" "}
-              {formatDate(currentSelection?.date ?? bookingResult.startTime.slice(0, 10))},{" "}
-              {timeLabel(bookingResult.startTime, timezone)}–{timeLabel(bookingResult.endTime, timezone)}.
-            </p>
-            <p className="mt-3 rounded-lg bg-gray-50 p-3 text-sm">
-              Cod rezervare: <strong>{bookingResult.code}</strong>
-            </p>
-            <p className="mt-2 text-xs text-muted">ID rezervare: {bookingResult.id}</p>
-            <Button className="mt-5 w-full" onClick={closeBookingModal}>Închide</Button>
-          </div>
-        ) : (
-          <div>
-            <p className="text-sm text-muted">
-              Confirmi rezervarea pentru {facility.name}, {bookingPreview && (
-                <>
-                  {formatDate(bookingPreview.date)}, {timeLabel(bookingPreview.slot.startTime, timezone)}–
-                  {timeLabel(bookingPreview.slot.endTime, timezone)}
-                </>
-              )}
-              ?
-            </p>
-            {bookingError && (
-              <p role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-                {bookingError}
-              </p>
-            )}
-            <div className="mt-5 flex justify-end gap-2">
-              <Button variant="outline" onClick={closeBookingModal} disabled={bookingSubmitting}>Renunță</Button>
-              <Button onClick={submitBooking} disabled={bookingSubmitting || !currentSelection}>
-                {bookingSubmitting ? "Se rezervă…" : "Confirmă rezervarea"}
-              </Button>
-            </div>
-          </div>
+        {bookingSlot && (
+          <BookingCheckout
+            key={bookingSlot.slot.startTime}
+            facility={{ id: facility.id, name: facility.name }}
+            slot={{ date: bookingSlot.date, startTime: bookingSlot.slot.startTime, endTime: bookingSlot.slot.endTime }}
+            timezone={timezone}
+            onBusyChange={setBookingBusy}
+            onBooked={refreshAvailability}
+            onSlotUnavailable={refreshAvailability}
+            onDone={() => setBookingDone(true)}
+            onClose={closeBookingModal}
+          />
         )}
       </Modal>
     </>

@@ -1,4 +1,5 @@
 import { apiRequest } from "./client";
+import type { Money, PaymentSummary, PriceTier } from "./payments";
 
 export type UserQuota = {
   month: string;
@@ -16,6 +17,8 @@ export type BookingInput = {
   startTime: string;
   endTime: string;
   notes?: string;
+  /** Prețul arătat utilizatorului; dacă între timp s-a schimbat, backend-ul răspunde 409 PRICE_CHANGED. */
+  expectedPrice?: number;
 };
 
 export type BookingResponse = {
@@ -35,8 +38,15 @@ export type BookingResponse = {
     | "rejected"
     | "cancelled"
     | "awaiting_transfer"
+    | "pending_payment"
     | "completed";
   usesIncludedQuota?: boolean;
+  priceTier?: PriceTier | null;
+  price?: Money | null;
+  /** Plata rezervării (null dacă rezervarea nu costă nimic). */
+  payment?: PaymentSummary | null;
+  /** Până când trebuie plătită; după aceea intervalul se eliberează. */
+  paymentDueAt?: string | null;
   cancellableUntil?: string | null;
   canCancel?: boolean;
   canReleaseEarly?: boolean;

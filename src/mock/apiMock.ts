@@ -1,5 +1,6 @@
 import { facilities } from "./data";
 import type { BookingResponse } from "../api/bookings";
+import { confirmPayment, priceNewBooking, priceQuote } from "./paymentsMock";
 import footballFieldImage from "../assets/facilities/football-field.jpg";
 import fitnessRoomImage from "../assets/facilities/fitness-room.png";
 import swimmingPoolImage from "../assets/facilities/swimming-pool.jpg";
@@ -125,6 +126,7 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
       : mockBookings.some(
           (booking) =>
             booking.facility.id === facilityId &&
+            booking.status !== "cancelled" &&
             booking.startTime === startTime &&
             booking.endTime === endTime,
         )
@@ -360,6 +362,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       startTime: string;
       endTime: string;
       notes?: string;
+      expectedPrice?: number;
     };
 
     const facility = findFacility(payload.facilityId);
@@ -383,8 +386,23 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       endTime: payload.endTime,
       status: "confirmed",
     };
+    const quote = priceQuote(facility.id, payload.facilityId, payload.startTime, mockBookings);
+    priceNewBooking(booking, quote, payload.expectedPrice);
     mockBookings.push(booking);
     return { success: true, data: booking };
+  }
+
+  if (path.startsWith("/bookings/price-quote?") && method === "GET") {
+    const query = new URLSearchParams(path.split("?")[1]);
+    const facilityId = query.get("facilityId") ?? "";
+    const startTime = query.get("startTime") ?? "";
+    return { success: true, data: priceQuote(findFacility(facilityId).id, facilityId, startTime, mockBookings) };
+  }
+
+  const confirmPaymentMatch = path.match(/^\/payments\/([^/]+)\/confirm$/);
+  if (confirmPaymentMatch && method === "POST") {
+    const token = (body as { paymentMethodToken?: string } | undefined)?.paymentMethodToken ?? "";
+    return { success: true, data: confirmPayment(decodeURIComponent(confirmPaymentMatch[1]), token, mockBookings) };
   }
 
   if (path.startsWith("/bookings?") && method === "GET") {
@@ -466,6 +484,9 @@ function seedBooking(id: string, code: string, facilityId: number, date: string,
     durationMinutes: 60,
     status,
     usesIncludedQuota: true,
+    priceTier: "reduced",
+    price: { amount: 10, currency: "RON" },
+    payment: { id: `pay-${id}`, status: "succeeded", amount: { amount: 10, currency: "RON" } },
     createdAt: status === "confirmed" && date === dateInBucharest() ? new Date().toISOString() : dateTimeInBucharest(shiftDate(date, -3), 10),
   });
 }
