@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
-import { AUDIT_EVENT_LABEL as EVENT_LABEL, getAuditLog, type AuditEventType, type AuditPage } from "../api";
+import { AUDIT_EVENT_LABEL as EVENT_LABEL, auditResultTone, getAuditLog, type AuditEventType, type AuditPage } from "../api";
 import { bucharestParts, formatClock } from "../time";
 import { Card, secondaryButton } from "./ActivityForm";
 import Pagination from "./Pagination";
@@ -15,8 +15,7 @@ const PAGE_SIZE = 20;
 
 /** Culoarea rezultatului: anulările și eșecurile ies în evidență. */
 function resultTone(type: AuditEventType | null) {
-  if (type === "booking_cancelled" || type === "notification_failed") return "text-[#ac443c]";
-  return "text-primary";
+  return auditResultTone(type, "text-primary");
 }
 
 /** „26 nov. 2026 · 14:32” — momentul evenimentului, în ora României. */

@@ -19,8 +19,10 @@ import { useSearchParams } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../context/useAuth";
 import {
+  AUDIT_EVENT_GROUPS,
   AUDIT_EVENT_LABEL,
   AUDIT_EVENT_TYPES,
+  auditResultTone,
   CHANNEL_LABEL,
   DELIVERY_STATUS_LABEL,
   PENDING_DELIVERY,
@@ -58,10 +60,9 @@ function describeError(error: unknown) {
   return error instanceof Error ? error.message : "Jurnalul nu a putut fi încărcat.";
 }
 
-/** Culoarea rezultatului: anulările și eșecurile ies în evidență. */
+/** Culoarea rezultatului: anulările, eșecurile și rambursările ies în evidență. */
 function resultTone(type: AuditEventType | null) {
-  if (type === "booking_cancelled" || type === "notification_failed" || type === "facility_deactivated") return "text-[#ac443c]";
-  return "text-heading";
+  return auditResultTone(type, "text-heading");
 }
 
 /** „Reminder USV-1021-042 · E-mail” — rândul unei livrări. */
@@ -223,10 +224,15 @@ export default function AdminJournalPage() {
         <div className="w-64">
           <Select aria-label="Tipul evenimentului" value={type ?? ""} onChange={(e) => setFilters({ tip: e.target.value || null })}>
             <option value="">Tip: toate evenimentele</option>
-            {AUDIT_EVENT_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {AUDIT_EVENT_LABEL[t]}
-              </option>
+            {/* Tipurile pe grupe (rezervări, plăți, orar, facilități și sesizări, notificări, utilizatori). */}
+            {AUDIT_EVENT_GROUPS.map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.types.map((t) => (
+                  <option key={t} value={t}>
+                    {AUDIT_EVENT_LABEL[t]}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </Select>
         </div>

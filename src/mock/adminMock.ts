@@ -1718,6 +1718,7 @@ const AUDIT_TYPES = [
   "notification_retried", "reservation_confirmed", "activity_created", "activity_updated", "activity_cancelled",
   "facility_reopened", "user_access_changed", "user_profile_viewed",
   "facility_created", "facility_updated", "facility_deactivated", "preferences_updated",
+  "payment_succeeded", "payment_failed", "payment_refunded", "booking_released_early", "report_status_changed",
 ];
 
 /** Rezultatul afișat pentru intrările din jurnalul incidentelor. */
@@ -1736,6 +1737,15 @@ function bookingSummary(b: MockBooking) {
 }
 
 /** Intrările jurnalului pentru o rezervare: confirmarea și, dacă e cazul, anularea și cota restituită. */
+/** Ziua (din ultima săptămână) a rezervării demo eliberate anticipat: ultima zi cu fitness la 18:00. */
+function earlyReleaseDay() {
+  for (let back = 1; back <= 7; back += 1) {
+    const day = addDays(today(), -back);
+    if ([1, 4, 5].includes(weekdayOf(day))) return day;
+  }
+  return addDays(today(), -1);
+}
+
 function auditForBooking(b: MockBooking) {
   const user = { id: b.user.id, name: b.user.name, role: b.user.role };
   const entries = [
@@ -1751,6 +1761,62 @@ function auditForBooking(b: MockBooking) {
       result: b.usesIncludedQuota ? "Din cota lunară" : "Confirmată",
     },
   ];
+  // Plata: încercarea refuzată, încasarea și rambursarea (aceleași momente ca în fereastra plății).
+  if (b.paymentFailure) {
+    entries.push({
+      id: `log-${b.id}-pf`,
+      occurredAt: new Date(Date.parse(bookingCreatedAt(b)) + 60_000).toISOString(),
+      type: "payment_failed",
+      title: "Plată eșuată",
+      description: `${bookingSummary(b)} · ${b.paymentFailure}`,
+      actor: user,
+      facilityId: b.facility.id,
+      reference: b.code,
+      result: "Card refuzat",
+    });
+  }
+  const paidAt = paymentPaidAt(b);
+  if (paidAt) {
+    entries.push({
+      id: `log-${b.id}-ps`,
+      occurredAt: paidAt,
+      type: "payment_succeeded",
+      title: "Plată reușită",
+      description: `${bookingSummary(b)} · ${b.price.toFixed(2).replace(".", ",")} lei`,
+      actor: user,
+      facilityId: b.facility.id,
+      reference: b.code,
+      result: b.priceTier === "reduced" ? "Preț redus" : "Preț întreg",
+    });
+  }
+  if (b.refund) {
+    entries.push({
+      id: `log-${b.id}-pr`,
+      occurredAt: new Date(Date.parse(b.refund.createdAt) + 2000).toISOString(),
+      type: "payment_refunded",
+      title: "Plată rambursată",
+      description: `${bookingSummary(b)}${b.refund.reason ? ` · Motiv: ${b.refund.reason}` : ""}`,
+      actor: b.refund.initiatedBy === "user" ? user : ADMIN_ACTOR,
+      facilityId: b.facility.id,
+      reference: b.code,
+      result: `${b.refund.amount.toFixed(2).replace(".", ",")} lei rambursați`,
+    });
+  }
+  // Eliberare anticipată (KAN-40): rezervarea de la fitness, 18:00, din cea mai recentă zi trecută
+  // în care există (luni, joi sau vineri), s-a încheiat mai devreme.
+  if (b.status === "confirmed" && b.id === `b-${earlyReleaseDay()}-1`) {
+    entries.push({
+      id: `log-${b.id}-re`,
+      occurredAt: new Date(Date.parse(b.endTime) - 25 * 60_000).toISOString(),
+      type: "booking_released_early",
+      title: "Rezervare eliberată anticipat",
+      description: `${bookingSummary(b)} · restul intervalului a fost oferit listei de așteptare`,
+      actor: user,
+      facilityId: b.facility.id,
+      reference: b.code,
+      result: "Interval eliberat",
+    });
+  }
   if (b.status === "cancelled" && b.cancelledAt) {
     const actor = b.cancelledBy === "user" ? user : ADMIN_ACTOR;
     entries.push({
@@ -1802,7 +1868,7 @@ function auditLog(query: URLSearchParams, facilityId: string | null) {
   const now = Date.now();
   const day = today();
   const dayOf = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(new Date(iso));
-  const all: Array<{ id: string; occurredAt: string; type: string; actor: { id: string }; facilityId: string | null }> = [
+  const all: Array<{ id: string; occurredAt: string; type: string; actor: { id: string } | null; facilityId: string | null }> = [
     ...accessChanges,
   ];
   for (let d = addDays(day, -DEFAULT_SPAN); d <= addDays(day, DEFAULT_SPAN); d = addDays(d, 1)) {
@@ -1821,9 +1887,12 @@ function auditLog(query: URLSearchParams, facilityId: string | null) {
       } as (typeof all)[number]);
     }
   }
+  // Schimbările de stare ale sesizărilor (KAN-109).
+  seedReports();
+  all.push(...reportLog);
   const items = all
     .filter((e) => Date.parse(e.occurredAt) <= now)
-    .filter((e) => !actorId || e.actor.id === actorId)
+    .filter((e) => !actorId || e.actor?.id === actorId)
     .filter((e) => !type || e.type === type)
     .filter((e) => !facilityId || e.facilityId === facilityId)
     .filter((e) => !date || dayOf(e.occurredAt) === date)
@@ -2728,6 +2797,25 @@ const REPORT_PHOTO_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAMAAACu2siZAAAASFB
 
 const reports = new Map<string, MockReport>();
 
+/** Intrările de jurnal ale sesizărilor (`report_status_changed`), cele inițiale și cele din PATCH. */
+const reportLog: { id: string; occurredAt: string; type: string; title: string; description: string; actor: typeof ADMIN_ACTOR; facilityId: string; reference: string; result: string }[] = [];
+
+/** Adaugă în jurnal schimbarea unei sesizări (ca `audit.record` din backend). */
+function logReport(r: MockReport, previous: ReportState, when: string) {
+  const short = r.description.length > 60 ? `${r.description.slice(0, 59)}…` : r.description;
+  reportLog.push({
+    id: `log-rep-${r.number}-${reportLog.length + 1}`,
+    occurredAt: when,
+    type: "report_status_changed",
+    title: "Sesizare actualizată",
+    description: `SES-${r.number} · ${facilityName(r.facilityId)} · „${short}”`,
+    actor: ADMIN_ACTOR,
+    facilityId: r.facilityId,
+    reference: `SES-${r.number}`,
+    result: previous !== r.status ? `${REPORT_LABEL[previous]} → ${REPORT_LABEL[r.status]}` : "Răspuns actualizat",
+  });
+}
+
 /** Sesizările inițiale, cu date din ultimele zile (create la prima cerere). */
 function seedReports() {
   if (reports.size > 0) return;
@@ -2759,6 +2847,7 @@ function seedReports() {
       resolvedAt: status === "resolved" ? updatedAt : null,
       reporterId,
     });
+    if (status !== "new") logReport(reports.get(`rep-${number}`)!, "new", updatedAt);
   }
 }
 
@@ -2845,6 +2934,7 @@ function updateReport(id: string, raw: unknown) {
     report.resolvedAt = next === "resolved" ? now : null;
   }
   report.updatedAt = now;
+  logReport(report, previous, now);
   return reportJson(report);
 }
 

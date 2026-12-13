@@ -1237,7 +1237,13 @@ export type AuditEventType =
   | "facility_created"
   | "facility_updated"
   | "facility_deactivated"
-  | "preferences_updated";
+  | "preferences_updated"
+  // Plățile, eliberarea anticipată (KAN-40) și sesizările (KAN-109).
+  | "payment_succeeded"
+  | "payment_failed"
+  | "payment_refunded"
+  | "booking_released_early"
+  | "report_status_changed";
 export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = [
   "maintenance_closure",
   "booking_cancelled",
@@ -1256,6 +1262,11 @@ export const AUDIT_EVENT_TYPES: readonly AuditEventType[] = [
   "facility_updated",
   "facility_deactivated",
   "preferences_updated",
+  "payment_succeeded",
+  "payment_failed",
+  "payment_refunded",
+  "booking_released_early",
+  "report_status_changed",
 ];
 
 /** Denumirea fiecărui tip de eveniment (filtrul „Tip” și intrările fără titlu). */
@@ -1277,7 +1288,39 @@ export const AUDIT_EVENT_LABEL: Record<AuditEventType, string> = {
   facility_updated: "Facilitate actualizată",
   facility_deactivated: "Facilitate dezactivată",
   preferences_updated: "Preferințe actualizate",
+  payment_succeeded: "Plată reușită",
+  payment_failed: "Plată eșuată",
+  payment_refunded: "Plată rambursată",
+  booking_released_early: "Rezervare eliberată anticipat",
+  report_status_changed: "Sesizare actualizată",
 };
+
+/**
+ * Tipurile de evenimente pe grupe, pentru filtrul „Tip” din jurnal (o listă lungă e mai ușor
+ * de parcurs așa). Fiecare tip apare o singură dată; ordinea grupelor urmează meniul.
+ */
+export const AUDIT_EVENT_GROUPS: readonly { label: string; types: readonly AuditEventType[] }[] = [
+  { label: "Rezervări", types: ["reservation_confirmed", "booking_cancelled", "booking_released_early", "quota_refunded"] },
+  { label: "Plăți", types: ["payment_succeeded", "payment_failed", "payment_refunded"] },
+  { label: "Orar și incidente", types: ["activity_created", "activity_updated", "activity_cancelled", "maintenance_closure", "facility_reopened"] },
+  { label: "Facilități și sesizări", types: ["facility_created", "facility_updated", "facility_deactivated", "report_status_changed"] },
+  { label: "Notificări", types: ["notification_sent", "notification_failed", "notification_retried"] },
+  { label: "Utilizatori și cont", types: ["user_access_changed", "user_profile_viewed", "preferences_updated"] },
+];
+
+/** Evenimentele care arată o problemă sau o pierdere (rezultatul lor apare cu roșu în jurnal). */
+const NEGATIVE_EVENTS: readonly AuditEventType[] = [
+  "booking_cancelled",
+  "notification_failed",
+  "facility_deactivated",
+  "payment_failed",
+  "payment_refunded",
+];
+
+/** Culoarea textului „Rezultat” pentru un tip de eveniment (`neutral` = culoarea obișnuită). */
+export function auditResultTone(type: AuditEventType | null, neutral: string): string {
+  return type && NEGATIVE_EVENTS.includes(type) ? "text-[#ac443c]" : neutral;
+}
 
 /** O intrare din jurnal (`AuditLogEntry` din contract), cu valorile verificate. */
 export type AuditEntry = {
