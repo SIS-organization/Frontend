@@ -73,7 +73,7 @@ export async function apiRequest<T>(
     const authMock = await import("../mock/authMock");
     // Mock-urile pentru utilizatori nu știu PUT; există doar la /admin.
     const legacyMethod = method as Exclude<HttpMethod, "PUT">;
-    const authResult = authMock.authMockHandler(path, legacyMethod, token);
+    const authResult = await authMock.authMockHandler(path, legacyMethod, token, body);
     if (authResult !== undefined) {
       return unwrap<T>(authResult);
     }

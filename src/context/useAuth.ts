@@ -1,10 +1,11 @@
 import { createContext, useContext } from "react";
-import type { AuthSession } from "../api/auth";
+import type { AuthSession, UsvCredentials, UsvRegistration } from "../api/auth";
 
 export type AuthContextValue = {
   user: AuthSession | null;
   loading: boolean;
-  loginWithUsv: () => Promise<void>;
+  loginWithUsv: (credentials: UsvCredentials) => Promise<void>;
+  registerWithUsv: (registration: UsvRegistration) => Promise<void>;
   loginAsGuest: () => Promise<void>;
   logout: () => void;
 };

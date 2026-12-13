@@ -1,5 +1,6 @@
 import { facilities } from "./data";
 import type { BookingResponse } from "../api/bookings";
+import { confirmPayment, getPayment, priceNewBooking, priceQuote, refundForCancellation, seedPaidBooking } from "./paymentsMock";
 import footballFieldImage from "../assets/facilities/football-field.jpg";
 import fitnessRoomImage from "../assets/facilities/fitness-room.png";
 import swimmingPoolImage from "../assets/facilities/swimming-pool.jpg";
@@ -125,6 +126,7 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
       : mockBookings.some(
           (booking) =>
             booking.facility.id === facilityId &&
+            booking.status !== "cancelled" &&
             booking.startTime === startTime &&
             booking.endTime === endTime,
         )
@@ -360,6 +362,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       startTime: string;
       endTime: string;
       notes?: string;
+      expectedPrice?: number;
     };
 
     const facility = findFacility(payload.facilityId);
@@ -388,8 +391,28 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       // pentru rezervarea făcută chiar acum, ca la backend-ul real.
       createdAt: new Date().toISOString(),
     };
+    const quote = priceQuote(facility.id, payload.facilityId, payload.startTime, mockBookings);
+    priceNewBooking(booking, quote, payload.expectedPrice);
     mockBookings.push(booking);
     return { success: true, data: booking };
+  }
+
+  if (path.startsWith("/bookings/price-quote?") && method === "GET") {
+    const query = new URLSearchParams(path.split("?")[1]);
+    const facilityId = query.get("facilityId") ?? "";
+    const startTime = query.get("startTime") ?? "";
+    return { success: true, data: priceQuote(findFacility(facilityId).id, facilityId, startTime, mockBookings) };
+  }
+
+  const paymentMatch = path.match(/^\/payments\/([^/?]+)$/);
+  if (paymentMatch && method === "GET") {
+    return { success: true, data: getPayment(decodeURIComponent(paymentMatch[1])) };
+  }
+
+  const confirmPaymentMatch = path.match(/^\/payments\/([^/]+)\/confirm$/);
+  if (confirmPaymentMatch && method === "POST") {
+    const token = (body as { paymentMethodToken?: string } | undefined)?.paymentMethodToken ?? "";
+    return { success: true, data: confirmPayment(decodeURIComponent(confirmPaymentMatch[1]), token, mockBookings) };
   }
 
   if (path.startsWith("/bookings?") && method === "GET") {
@@ -421,12 +444,14 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       status: "cancelled" as const,
       canCancel: false,
       cancelledAt: new Date().toISOString(),
+      cancelledBy: "user" as const,
       quotaRefunded: booking.usesIncludedQuota ?? false,
       cancelReason:
         body && typeof body === "object" && "reason" in body
           ? String(body.reason)
           : null,
     };
+    refundForCancellation(cancelled);
     mockBookings.splice(mockBookings.indexOf(booking), 1, cancelled);
     return {
       success: true,
@@ -459,10 +484,18 @@ function shiftDate(iso: string, days: number) {
   return shifted.toISOString().slice(0, 10);
 }
 
-function seedBooking(id: string, code: string, facilityId: number, date: string, hour: number, status: BookingResponse["status"]) {
+function seedBooking(
+  id: string,
+  code: string,
+  facilityId: number,
+  date: string,
+  hour: number,
+  status: BookingResponse["status"],
+  card: "tok_visa" | "tok_mastercard" = "tok_visa",
+) {
   const apiId = facilityIds[facilityId];
   const facility = findFacility(apiId);
-  mockBookings.push({
+  const booking: BookingResponse = {
     id,
     code,
     facility: { id: apiId, name: facility.name, campus: "Campus USV" },
@@ -471,8 +504,11 @@ function seedBooking(id: string, code: string, facilityId: number, date: string,
     durationMinutes: 60,
     status,
     usesIncludedQuota: true,
+    priceTier: "reduced",
     createdAt: status === "confirmed" && date === dateInBucharest() ? new Date().toISOString() : dateTimeInBucharest(shiftDate(date, -3), 10),
-  });
+  };
+  seedPaidBooking(booking, facilityId, card);
+  mockBookings.push(booking);
 }
 
 const demoToday = dateInBucharest();
@@ -481,7 +517,7 @@ const demoHour = Math.min(
   Math.max(8, Number(new Intl.DateTimeFormat("en-GB", { timeZone: timezone, hour: "2-digit", hourCycle: "h23" }).format(new Date()))),
 );
 seedBooking("demo-1", `USV-${demoToday.slice(5, 7)}${demoToday.slice(8)}-184`, 2, demoToday, demoHour, "confirmed");
-seedBooking("demo-2", `USV-${shiftDate(demoToday, 1).slice(5).replace("-", "")}-201`, 3, shiftDate(demoToday, 1), 16, "confirmed");
+seedBooking("demo-2", `USV-${shiftDate(demoToday, 1).slice(5).replace("-", "")}-201`, 3, shiftDate(demoToday, 1), 16, "confirmed", "tok_mastercard");
 seedBooking("demo-3", "USV-HIST-1", 1, shiftDate(demoToday, -7), 19, "completed");
 seedBooking("demo-4", "USV-HIST-2", 2, shiftDate(demoToday, -14), 18, "completed");
 

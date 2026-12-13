@@ -61,9 +61,16 @@ export async function getCurrentUser(options: { signal?: AbortSignal } = {}): Pr
   return toAuthSession(await apiRequest<unknown>("/users/me", "GET", undefined, {}, options));
 }
 
-// „Continuă cu contul USV”. Calea e provizorie până la contractul final cu backend-ul.
-export async function loginWithUsv(): Promise<LoginResponse> {
-  return toLoginResponse(await apiRequest<LoginResponse>("/auth/usv", "POST"));
+export type UsvCredentials = { email: string; password: string };
+export type UsvRegistration = UsvCredentials & { firstName: string; lastName: string };
+
+// Contul USV cu e-mail și parolă. Căile sunt provizorii: backend-ul are deocamdată doar SSO.
+export async function loginWithUsv(credentials: UsvCredentials): Promise<LoginResponse> {
+  return toLoginResponse(await apiRequest<LoginResponse>("/auth/login", "POST", credentials));
+}
+
+export async function registerWithUsv(registration: UsvRegistration): Promise<LoginResponse> {
+  return toLoginResponse(await apiRequest<LoginResponse>("/auth/register", "POST", registration));
 }
 
 // „Continuă ca public extern”. Calea e provizorie până la contractul final cu backend-ul.
