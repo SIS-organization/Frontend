@@ -1,10 +1,12 @@
 import { createContext, useContext } from "react";
 import type { Booking } from "../types";
-import type { UserQuota } from "../api/bookings";
+import type { BookingResponse, UserQuota } from "../api/bookings";
 import type { WaitlistEntry } from "../api/waitlist";
 
 export type BookingsContextValue = {
   bookings: Booking[];
+  /** Adaugă în listă o rezervare tocmai făcută (ca „Programările mele” s-o arate imediat). */
+  addBooking: (booking: BookingResponse) => void;
   cancelBooking: (id: string) => Promise<{ quotaRefunded: boolean }>;
   releaseEarly: (id: string) => Promise<void>;
   quota: UserQuota | null;

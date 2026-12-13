@@ -97,6 +97,18 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  /**
+   * Rezervarea tocmai creată intră imediat în listă, iar cota se recitește (o
+   * rezervare inclusă scade din cele 4 pe lună). Fără asta, „Programările mele”
+   * ar arăta rezervarea abia după o reîncărcare a paginii, pentru că lista se
+   * încarcă o singură dată, la autentificare.
+   */
+  const addBooking = (booking: BookingResponse) => {
+    const added = toLocalBooking(booking);
+    setBookings((current) => [added, ...current.filter((item) => item.id !== added.id)]);
+    void refreshQuota();
+  };
+
   const cancelBooking = async (id: string) => {
     const result = await cancelBookingRequest(id);
     setBookings((current) =>
@@ -125,6 +137,7 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
       value={
         {
           bookings,
+          addBooking,
           cancelBooking,
           releaseEarly,
           quota,

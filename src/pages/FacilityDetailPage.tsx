@@ -5,6 +5,7 @@ import Modal from "../components/common/Modal";
 import TimeGrid, { TimeGridLegend } from "../components/booking/TimeGrid";
 import { createBooking, type BookingResponse } from "../api/bookings";
 import { ApiError } from "../api/client";
+import { useBookings } from "../context/useBookings";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
 
@@ -20,6 +21,7 @@ function timeLabel(value: string, timezone: string) {
 
 export default function FacilityDetailPage() {
   const { id } = useParams();
+  const { addBooking } = useBookings();
   const [facilityLoad, setFacilityLoad] = useState<{
     id: string;
     facility: Facility | null;
@@ -144,6 +146,7 @@ export default function FacilityDetailPage() {
         endTime: currentSelection.slot.endTime,
       });
       setBookingResult(result);
+      addBooking(result); // apare imediat în „Programările mele”
       setSelected(null);
       setAvailabilityVersion((version) => version + 1);
     } catch (requestError: unknown) {

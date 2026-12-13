@@ -381,7 +381,12 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       },
       startTime: payload.startTime,
       endTime: payload.endTime,
+      durationMinutes: 60,
       status: "confirmed",
+      usesIncludedQuota: true,
+      // Momentul creării: „Programările mele” arată mesajul „Rezervare confirmată”
+      // pentru rezervarea făcută chiar acum, ca la backend-ul real.
+      createdAt: new Date().toISOString(),
     };
     mockBookings.push(booking);
     return { success: true, data: booking };
