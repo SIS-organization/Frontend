@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import AdminLayout from "./AdminLayout";
+import AdminActivityImportPage from "./pages/AdminActivityImportPage";
 import AdminActivityManagePage from "./pages/AdminActivityManagePage";
 import AdminActivityNewPage from "./pages/AdminActivityNewPage";
 import AdminBlockFacilityPage from "./pages/AdminBlockFacilityPage";
@@ -22,6 +23,7 @@ import AdminUsersPage from "./pages/AdminUsersPage";
 // Secțiunea „Orar și incidente”:
 //   /admin/orar                    → orarul zilei
 //   /admin/orar/activitate-noua    → „Adaugă activitate USV”
+//   /admin/orar/import             → „Importă orarul din CSV” (verificare, apoi import)
 //   /admin/orar/activitati/:id     → „Gestionează activitatea USV”
 //   /admin/orar/blocare            → „Blocare pentru mentenanță”
 //   /admin/orar/incidente/:id      → „Deblocare anticipată” (detalii, istoric, redeschidere)
@@ -45,6 +47,7 @@ export default function AdminApp() {
       <Route element={<AdminLayout />}>
         <Route path="orar" element={<AdminSchedulePage />} />
         <Route path="orar/activitate-noua" element={<AdminActivityNewPage />} />
+        <Route path="orar/import" element={<AdminActivityImportPage />} />
         <Route path="orar/activitati/:activityId" element={<AdminActivityManagePage />} />
         <Route path="orar/blocare" element={<AdminBlockFacilityPage />} />
         <Route path="orar/incidente/:incidentId" element={<AdminIncidentPage />} />

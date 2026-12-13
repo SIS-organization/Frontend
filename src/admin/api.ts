@@ -6,7 +6,7 @@
 // cu tipurile și valorile permise. Datele incomplete sau neașteptate sunt
 // ignorate, ca un răspuns greșit (sau modificat) să nu poată strica interfața.
 
-import { apiDownload, apiRequest } from "../api/client";
+import { apiDownload, apiRequest, apiUpload } from "../api/client";
 import { DAY_END_HOUR, DAY_START_HOUR, isValidIsoDate } from "./time";
 
 export type FacilityStatus = "operational" | "under_maintenance" | "university_activity" | "closed";
@@ -1810,4 +1810,146 @@ export async function updateFacility(id: string, input: FacilityInput): Promise<
  */
 export async function deactivateFacility(id: string): Promise<void> {
   await apiRequest<unknown>(`/admin/facilities/${idPath(id)}`, "DELETE");
+}
+
+// ===========================================================================
+// Importul orarului universitar din CSV — POST /admin/activities/import/preview
+// și POST /admin/activities/import (KAN-106). Corpul este fișierul, ca text/csv.
+// ===========================================================================
+
+/** Limitele serverului: fișierul are cel mult 512 KB și 500 de rânduri. */
+export const IMPORT_MAX_BYTES = 512 * 1024;
+export const IMPORT_MAX_ROWS = 500;
+
+/** Coloanele din antet; ultimele trei sunt opționale. */
+export const IMPORT_COLUMNS = [
+  "nume",
+  "tip",
+  "facilitate",
+  "organizator",
+  "data",
+  "ora_inceput",
+  "ora_sfarsit",
+  "repetare",
+  "pana_la",
+  "mesaj_calendar",
+] as const;
+
+/** `ok` = se importă; `conflict` = are rezervări suprapuse; `error` = nu se poate importa. */
+export type ImportRowStatus = "ok" | "conflict" | "error";
+const IMPORT_ROW_STATUSES: readonly ImportRowStatus[] = ["ok", "conflict", "error"];
+
+export type ImportRow = {
+  /** Numărul rândului în fișier (antetul este rândul 1). */
+  row: number;
+  status: ImportRowStatus;
+  name: string | null;
+  facilityName: string | null;
+  /** Prima apariție. */
+  startTime: string | null;
+  endTime: string | null;
+  /** Câte apariții are (1 sau săptămânal). */
+  occurrences: number;
+  affectedBookings: number;
+  errors: string[];
+};
+
+export type ImportPreview = {
+  totalRows: number;
+  okRows: number;
+  conflictRows: number;
+  errorRows: number;
+  /** `true` dacă nu există rânduri cu erori. */
+  canImport: boolean;
+  affectedBookings: number;
+  paymentsToRefund: number;
+  /** Suma care s-ar rambursa (lei). */
+  refundTotal: number;
+  rows: ImportRow[];
+};
+
+export type ImportResult = { created: number; cancelledBookings: number };
+
+/** Erorile unui rând: texte scurte, cel mult 10. */
+function messages(value: unknown): string[] {
+  return list(value)
+    .map(text)
+    .filter((m): m is string => m !== null)
+    .slice(0, 10);
+}
+
+function parseImportRow(raw: unknown): ImportRow | null {
+  if (!isObject(raw)) return null;
+  const row = count(raw.row);
+  const status = oneOf(raw.status, IMPORT_ROW_STATUSES);
+  if (!row || !status) return null;
+  const startTime = dateTime(raw.startTime);
+  const endTime = dateTime(raw.endTime);
+  const interval = validInterval(startTime, endTime);
+  return {
+    row,
+    status,
+    name: text(raw.name),
+    facilityName: text(raw.facilityName),
+    startTime: interval ? startTime : null,
+    endTime: interval ? endTime : null,
+    occurrences: count(raw.occurrences),
+    affectedBookings: count(raw.affectedBookings),
+    errors: messages(raw.errors),
+  };
+}
+
+/** O sumă `Money` ({ amount, currency: "RON" }) → numărul de lei (0 dacă lipsește). */
+function moneyAmount(value: unknown): number {
+  const amount = isObject(value) ? value.amount : null;
+  return typeof amount === "number" && Number.isFinite(amount) && amount >= 0 ? amount : 0;
+}
+
+function parseImportPreview(raw: unknown): ImportPreview {
+  if (!isObject(raw)) throw new Error("Răspuns invalid la verificarea fișierului.");
+  const rows = list(raw.rows)
+    .slice(0, IMPORT_MAX_ROWS)
+    .map(parseImportRow)
+    .filter((r): r is ImportRow => r !== null);
+  const errorRows = count(raw.errorRows);
+  return {
+    totalRows: count(raw.totalRows),
+    okRows: count(raw.okRows),
+    conflictRows: count(raw.conflictRows),
+    errorRows,
+    // Importul e permis doar dacă serverul o spune și nu vedem niciun rând cu erori.
+    canImport: raw.canImport === true && errorRows === 0 && rows.every((r) => r.status !== "error"),
+    affectedBookings: count(raw.affectedBookings),
+    paymentsToRefund: count(raw.paymentsToRefund),
+    refundTotal: moneyAmount(raw.refundTotal),
+    rows,
+  };
+}
+
+/** Fișierul trebuie să fie un CSV de cel mult 512 KB (serverul verifică din nou). */
+function checkImportFile(file: File) {
+  if (file.size === 0) throw new Error("Fișierul este gol.");
+  if (file.size > IMPORT_MAX_BYTES) throw new Error("Fișierul este prea mare (cel mult 512 KB).");
+  if (!/\.csv$/i.test(file.name)) throw new Error("Alege un fișier .csv.");
+}
+
+/** POST /admin/activities/import/preview — verifică fiecare rând; nu modifică nimic. */
+export async function previewActivityImport(file: File, signal?: AbortSignal): Promise<ImportPreview> {
+  checkImportFile(file);
+  return parseImportPreview(
+    await apiUpload<unknown>("/admin/activities/import/preview", file, "text/csv", { signal }),
+  );
+}
+
+/**
+ * POST /admin/activities/import — creează toate activitățile (totul sau nimic).
+ * Cu `resolveConflicts`, rezervările suprapuse se anulează, titularii sunt anunțați
+ * și plățile rambursate; fără el, serverul răspunde 409 dacă există suprapuneri.
+ */
+export async function importActivities(file: File, resolveConflicts: boolean): Promise<ImportResult> {
+  checkImportFile(file);
+  const query = resolveConflicts ? "?resolveConflicts=true" : "";
+  const raw = await apiUpload<unknown>(`/admin/activities/import${query}`, file, "text/csv");
+  if (!isObject(raw)) throw new Error("Răspuns invalid la import.");
+  return { created: count(raw.created), cancelledBookings: count(raw.cancelledBookings) };
 }

@@ -173,3 +173,44 @@ export async function apiDownload(path: string, options: RequestOptions = {}): P
   return { blob: await response.blob(), filename: match ? decodeURIComponent(match[1]) : null };
 }
 
+
+/**
+ * Trimite un fișier ca atare în corpul cererii (ex. orarul CSV, `Content-Type: text/csv`)
+ * și întoarce răspunsul JSON. Fișierul nu e transformat: serverul îl decodează singur
+ * (UTF-8 sau Windows-1250, ca exportul din Excel).
+ * În modul mock, conținutul ajunge la mock-ul de administrare ca text (decodat la fel).
+ */
+export async function apiUpload<T>(
+  path: string,
+  file: Blob,
+  contentType: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const useMock = !import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_USE_MOCK_API === "true";
+  const token = getAuthToken();
+
+  if (useMock) {
+    await delay();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let content: string;
+    try {
+      content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      content = new TextDecoder("windows-1250").decode(bytes);
+    }
+    const adminMock = await import("../mock/adminMock");
+    return unwrap<T>(adminMock.adminMockHandler(path, "POST", token, content));
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": contentType,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: file,
+    signal: options.signal,
+  });
+  if (!response.ok) throw await errorFromResponse(response);
+  return unwrap<T>(await response.json());
+}

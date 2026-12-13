@@ -270,6 +270,13 @@ export default function AdminSchedulePage() {
             Vezi fiecare rezervare pe interval orar, alături de cursuri și mentenanță.
           </p>
         </div>
+        {/* Importul orarului unui semestru dintr-un fișier CSV (KAN-106). */}
+        <Link
+          to="/admin/orar/import"
+          className="flex h-10 items-center gap-2 rounded-lg border border-[#dde5e2] bg-white px-[18px] text-[13px] font-semibold text-heading hover:bg-bg"
+        >
+          Importă orar CSV
+        </Link>
         <Link
           to={`/admin/orar/activitate-noua?${formQuery}`}
           className="flex h-10 items-center gap-2 rounded-lg border border-[#dde5e2] bg-white px-[18px] text-[13px] font-semibold text-heading hover:bg-bg"

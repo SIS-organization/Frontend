@@ -8,6 +8,7 @@
 //   GET  /admin/audit-log (construit din rezervări: confirmări, anulări, cote restituite)
 //   POST /admin/activities/preview, POST /admin/activities
 //   GET / PUT / DELETE /admin/activities/{activityId}
+//   POST /admin/activities/import/preview, POST /admin/activities/import (orar CSV)
 //   GET /admin/incidents, POST /admin/incidents/preview, POST /admin/incidents
 //   GET /admin/incidents/{id}, GET /admin/incidents/{id}/log, POST /admin/incidents/{id}/reopen
 //   GET /admin/reports/summary, GET /admin/reports/export (CSV)
@@ -2099,6 +2100,245 @@ function removeFacility(id: string) {
   return undefined;
 }
 
+// ---------------------------------------------------------------------------
+// Importul orarului din CSV (KAN-106): POST /admin/activities/import/preview și
+// POST /admin/activities/import[?resolveConflicts=true]. Aceleași reguli și coduri
+// ca `app/services/activity_import_service.py`; fiecare rând trece prin aceeași
+// verificare ca adăugarea manuală (parseActivityBody + conflictsFor).
+// ---------------------------------------------------------------------------
+
+const IMPORT_MAX_CHARS = 512 * 1024;
+const IMPORT_MAX_ROWS = 500;
+const IMPORT_REQUIRED = ["nume", "tip", "facilitate", "organizator", "data", "ora_inceput", "ora_sfarsit"];
+const IMPORT_OPTIONAL = ["repetare", "pana_la", "mesaj_calendar"];
+const IMPORT_TYPES: Record<string, "course" | "event"> = { curs: "course", course: "course", eveniment: "event", event: "event" };
+const IMPORT_RECURRENCE: Record<string, "none" | "weekly"> = {
+  "": "none", o_data: "none", odata: "none", o_singura_data: "none", none: "none", nu: "none",
+  saptamanal: "weekly", weekly: "weekly",
+};
+
+/** Ca `normalize` din backend: fără diacritice, litere mici, `_` în loc de spații și cratime. */
+const importKey = (value: string) => normalize(value.trim()).replace(/[\s-]+/g, "_");
+
+/** Desparte textul CSV în rânduri și celule (cu ghilimele, ca modulul `csv` din Python). */
+function csvRows(content: string, delimiter: string): { line: number; cells: string[] }[] {
+  const rows: { line: number; cells: string[] }[] = [];
+  let cells: string[] = [];
+  let cell = "";
+  let quoted = false;
+  let line = 1;
+  for (let i = 0; i < content.length; i += 1) {
+    const char = content[i];
+    if (quoted) {
+      if (char === '"' && content[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (char === '"') quoted = false;
+      else {
+        if (char === "\n") line += 1;
+        cell += char;
+      }
+    } else if (char === '"') quoted = true;
+    else if (char === delimiter) {
+      cells.push(cell);
+      cell = "";
+    } else if (char === "\n" || char === "\r") {
+      if (char === "\r" && content[i + 1] === "\n") i += 1;
+      cells.push(cell);
+      rows.push({ line, cells });
+      cells = [];
+      cell = "";
+      line += 1;
+    } else cell += char;
+  }
+  if (cell !== "" || cells.length > 0) rows.push({ line, cells: [...cells, cell] });
+  return rows;
+}
+
+/** „2027-02-22” sau „22.02.2027” → „2027-02-22”; altfel null. */
+function importDate(value: string): string | null {
+  const v = value.trim();
+  const dotted = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(v);
+  const iso = dotted ? `${dotted[3]}-${dotted[2]}-${dotted[1]}` : v;
+  return validDate(iso) ? iso : null;
+}
+
+/** „9:00” / „10:00” → { hour, minute }; altfel null. */
+function importTime(value: string): { hour: number; minute: number } | null {
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  return match ? { hour: Number(match[1]), minute: Number(match[2]) } : null;
+}
+
+type ImportRowJson = {
+  row: number;
+  status: "ok" | "conflict" | "error";
+  name: string | null;
+  facilityId: string | null;
+  facilityName: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  occurrences: number;
+  affectedBookings: number;
+  errors: string[];
+};
+
+/** Citește și verifică fișierul. `bodies` = corpurile ActivityCreate ale rândurilor corecte. */
+function checkImport(content: unknown) {
+  const text = typeof content === "string" ? content.replace(/^﻿/, "") : "";
+  if (text.length > IMPORT_MAX_CHARS) fail(413, "FILE_TOO_LARGE", "Fișierul este prea mare (cel mult 512 KB).");
+  const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+  if (!firstLine.trim()) fail(422, "EMPTY_FILE", "Fișierul este gol.");
+  const delimiter = (firstLine.match(/;/g)?.length ?? 0) >= (firstLine.match(/,/g)?.length ?? 0) ? ";" : ",";
+  const [headerRow, ...dataRows] = csvRows(text, delimiter);
+  const header = headerRow.cells.map(importKey);
+  const missing = IMPORT_REQUIRED.filter((name) => !header.includes(name));
+  if (missing.length > 0) {
+    fail(
+      422,
+      "INVALID_CSV_HEADER",
+      `Lipsesc coloanele: ${missing.join(", ")}. Antetul trebuie să conțină: ${[...IMPORT_REQUIRED, ...IMPORT_OPTIONAL].join(", ")}.`,
+    );
+  }
+  const filled = dataRows.filter((r) => r.cells.some((c) => c.trim()));
+  if (filled.length > IMPORT_MAX_ROWS) fail(422, "TOO_MANY_ROWS", `Fișierul are prea multe rânduri (cel mult ${IMPORT_MAX_ROWS}).`);
+  if (filled.length === 0) fail(422, "EMPTY_FILE", "Fișierul nu are niciun rând de date.");
+
+  const rows: ImportRowJson[] = [];
+  const bodies = new Map<number, Json>();
+  const affectedIds = new Set<string>();
+  // Aparițiile rândurilor corecte de până acum: facilitate, zi, ore și rândul din fișier.
+  const taken: { facilityId: string; date: string; from: number; to: number; row: number }[] = [];
+
+  for (const { line, cells } of filled) {
+    const record = Object.fromEntries(header.map((name, i) => [name, (cells[i] ?? "").trim()]));
+    const out: ImportRowJson = {
+      row: line, status: "error", name: record.nume || null, facilityId: null, facilityName: null,
+      startTime: null, endTime: null, occurrences: 0, affectedBookings: 0, errors: [],
+    };
+    rows.push(out);
+    const errors = out.errors;
+
+    if (record.nume.length < 3 || record.nume.length > 150) errors.push("Numele trebuie să aibă între 3 și 150 de caractere.");
+    if (record.organizator.length < 1 || record.organizator.length > 150) errors.push("Organizatorul este obligatoriu (cel mult 150 de caractere).");
+    const message = record.mesaj_calendar ?? "";
+    if (message.length > 200) errors.push("Mesajul din calendar are cel mult 200 de caractere.");
+    const type = IMPORT_TYPES[importKey(record.tip)];
+    if (!type) errors.push("Tipul trebuie să fie „curs” sau „eveniment”.");
+    const facility = allFacilities().find((f) => importKey(f.name) === importKey(record.facilitate) || f.id === record.facilitate);
+    if (!facility) errors.push(`Facilitatea „${record.facilitate}” nu există.`);
+    const date = importDate(record.data);
+    if (!date) errors.push("Data trebuie scrisă AAAA-LL-ZZ sau ZZ.LL.AAAA.");
+    const start = importTime(record.ora_inceput);
+    const end = importTime(record.ora_sfarsit);
+    if (!start || !end) errors.push("Orele trebuie scrise HH:MM (de ex. 10:00).");
+    const frequency = IMPORT_RECURRENCE[importKey(record.repetare ?? "")];
+    let until: string | null = null;
+    if (!frequency) errors.push("Repetarea trebuie să fie goală, „o data” sau „saptamanal”.");
+    else if (frequency === "weekly") {
+      until = importDate(record.pana_la ?? "");
+      if (!until) errors.push("Pentru repetare săptămânală completează „pana_la” (AAAA-LL-ZZ sau ZZ.LL.AAAA).");
+    }
+    if (errors.length > 0 || !facility || !date || !start || !end || !type || !frequency) continue;
+    if (start.minute !== 0 || end.minute !== 0) {
+      errors.push("Activitățile încep și se termină la ore fixe (ex. 10:00).");
+      continue;
+    }
+
+    // Aceeași verificare ca la „Adaugă activitate USV” (ore, zi, repetare, facilitate activă).
+    const body: Json = {
+      name: record.nume,
+      type,
+      facilityId: facility.id,
+      organizer: record.organizator,
+      startTime: at(date, start.hour),
+      endTime: at(date, end.hour),
+      recurrence: { frequency, until },
+      calendarMessage: message,
+    };
+    let input: ReturnType<typeof parseActivityBody>;
+    try {
+      if (!facility.active) fail(422, "FACILITY_INACTIVE", "Facilitatea este dezactivată.");
+      input = parseActivityBody(body);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "Rând invalid.");
+      continue;
+    }
+    const days = occurrences(input);
+    out.facilityId = facility.id;
+    out.facilityName = facility.name;
+    out.startTime = at(date, start.hour);
+    out.endTime = at(date, end.hour);
+    out.occurrences = days.length;
+
+    const { affected, overlapping, maintenance } = conflictsFor(input);
+    if (overlapping.length > 0 || maintenance) {
+      errors.push("Se suprapune cu o activitate USV existentă sau cu o blocare de mentenanță.");
+      continue;
+    }
+    const clash = taken.find(
+      (t) => t.facilityId === facility.id && days.includes(t.date) && overlaps(t.from, t.to, input.from, input.to),
+    );
+    if (clash) {
+      errors.push(`Se suprapune cu rândul ${clash.row} din fișier.`);
+      continue;
+    }
+    for (const day of days) taken.push({ facilityId: facility.id, date: day, from: input.from, to: input.to, row: line });
+    const ids = new Set(affected.map((b) => b.id));
+    ids.forEach((id) => affectedIds.add(id));
+    out.affectedBookings = ids.size;
+    out.status = ids.size > 0 ? "conflict" : "ok";
+    bodies.set(line, body);
+  }
+
+  // Rambursările estimate: prețul fiecărei rezervări anulate (redus pentru cota studenților).
+  const affectedBookings = [...affectedIds].map((id) => bookings.get(id)!).filter(Boolean);
+  const refundTotal = affectedBookings.reduce((sum, b) => {
+    const f = storedFacility(b.facility.id);
+    return sum + (f ? (b.usesIncludedQuota ? f.reducedPrice : f.fullPrice) : 0);
+  }, 0);
+  const errorRows = rows.filter((r) => r.status === "error").length;
+  return {
+    preview: {
+      totalRows: rows.length,
+      okRows: rows.filter((r) => r.status === "ok").length,
+      conflictRows: rows.filter((r) => r.status === "conflict").length,
+      errorRows,
+      canImport: errorRows === 0,
+      affectedBookings: affectedIds.size,
+      paymentsToRefund: affectedBookings.filter((b) => {
+        const f = storedFacility(b.facility.id);
+        return f !== undefined && (b.usesIncludedQuota ? f.reducedPrice : f.fullPrice) > 0;
+      }).length,
+      refundTotal: { amount: Math.round(refundTotal * 100) / 100, currency: "RON" },
+      rows,
+    },
+    bodies,
+  };
+}
+
+/** POST /admin/activities/import/preview — nu modifică nimic. */
+function previewImport(content: unknown) {
+  return checkImport(content).preview;
+}
+
+/** POST /admin/activities/import — totul sau nimic (toate rândurile sunt verificate înainte). */
+function importSchedule(content: unknown, resolveConflicts: boolean) {
+  const { preview, bodies } = checkImport(content);
+  if (!preview.canImport) {
+    fail(422, "IMPORT_HAS_ERRORS", `Fișierul are ${preview.errorRows} rânduri cu erori. Corectează-le și încearcă din nou.`);
+  }
+  if (preview.affectedBookings > 0 && !resolveConflicts) {
+    fail(
+      409,
+      "ACTIVITY_CONFLICTS_WITH_BOOKINGS",
+      `Orarul se suprapune cu ${preview.affectedBookings} rezervări. Confirmă anularea lor pentru a importa.`,
+    );
+  }
+  // Rândurile nu se suprapun între ele (verificat mai sus), deci fiecare se poate publica.
+  const created = [...bodies.values()].map((body) => createActivity({ ...body, resolveConflicts: true }));
+  return { created: created.length, cancelledBookings: preview.affectedBookings, activities: created };
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
@@ -2147,6 +2387,10 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   const accessRoute = /^\/admin\/users\/([A-Za-z0-9_-]{1,64})\/access$/.exec(route);
   if (accessRoute && method === "PATCH") return updateUserAccess(accessRoute[1], body);
 
+  if (route === "/admin/activities/import/preview" && method === "POST") return previewImport(body);
+  if (route === "/admin/activities/import" && method === "POST") {
+    return importSchedule(body, query.get("resolveConflicts") === "true");
+  }
   if (route === "/admin/activities/preview" && method === "POST") return previewActivity(body);
   if (route === "/admin/activities" && method === "POST") return createActivity(body);
 
