@@ -12,6 +12,7 @@
 //   GET /admin/incidents, POST /admin/incidents/preview, POST /admin/incidents
 //   GET /admin/incidents/{id}, GET /admin/incidents/{id}/log, POST /admin/incidents/{id}/reopen
 //   GET /admin/reports/summary, GET /admin/reports/export (CSV)
+//   GET /admin/reports/monthly, POST /admin/reports/monthly/send-now (raportul lunar pe e-mail)
 //   GET /admin/audit-log/export (CSV), GET /admin/notification-deliveries[/{id}], POST .../{id}/retry
 //   POST /admin/facilities, PUT / DELETE /admin/facilities/{facilityId} (lista: GET /facilities, în apiMock)
 // Se comportă ca backend-ul: fără token → 401, alt rol decât administrator → 403,
@@ -2339,6 +2340,58 @@ function importSchedule(content: unknown, resolveConflicts: boolean) {
   return { created: created.length, cancelledBookings: preview.affectedBookings, activities: created };
 }
 
+// ---------------------------------------------------------------------------
+// Raportul lunar pe e-mail (KAN-113): GET /admin/reports/monthly și
+// POST /admin/reports/monthly/send-now?month=YYYY-MM. În backend, raportul lunii
+// trecute pleacă automat pe 1 ale lunii către fiecare administrator activ.
+// ---------------------------------------------------------------------------
+
+/** Luna `month` (YYYY-MM) mutată cu `delta` luni. */
+function shiftMonth(month: string, delta: number) {
+  const [year, m] = month.split("-").map(Number);
+  const total = year * 12 + (m - 1) + delta;
+  return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, "0")}`;
+}
+
+/**
+ * Istoricul trimiterilor pentru ultimele 4 luni: raportul lunii L pleacă pe 1 ale lunii L+1
+ * la 07:00. Al doilea administrator (Mihai Ionescu) are o trimitere eșuată, ca starea
+ * „Eșuată” să poată fi văzută în pagină.
+ */
+function monthlyHistory() {
+  const current = today().slice(0, 7);
+  const admins = [
+    { id: "4", name: "Administratorul Bazei Sportive" },
+    { id: "11", name: "Mihai Ionescu" },
+  ];
+  return [1, 2, 3, 4].flatMap((back) => {
+    const month = shiftMonth(current, -back);
+    const sentAt = at(`${shiftMonth(month, 1)}-01`, 7);
+    return admins.map((admin) => {
+      const failed = back === 1 && admin.id === "11";
+      return {
+        month,
+        adminId: admin.id,
+        adminName: admin.name,
+        status: failed ? "failed" : "sent",
+        attempts: failed ? 5 : 1,
+        lastError: failed ? "Serverul de e-mail nu a răspuns (timeout)." : null,
+        sentAt: failed ? null : sentAt,
+      };
+    });
+  });
+}
+
+/** „Trimite-mi acum”: doar administratorului curent; mock-ul simulează e-mailul (`delivered: false`). */
+function sendMonthlyNow(query: URLSearchParams) {
+  const raw = query.get("month");
+  if (raw !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw)) {
+    fail(400, "VALIDATION_ERROR", "Parametrul month trebuie să fie de forma YYYY-MM.");
+  }
+  const month = raw ?? shiftMonth(today().slice(0, 7), -1);
+  return { month, sentTo: "admin@usv.ro", delivered: false };
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
@@ -2367,6 +2420,8 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/waitlist" && method === "GET") return listWaitlist(query, facilityId);
   if (route === "/admin/reports/summary" && method === "GET") return reportSummary(query, facilityId);
   if (route === "/admin/reports/export" && method === "GET") return exportReport(query, facilityId);
+  if (route === "/admin/reports/monthly" && method === "GET") return monthlyHistory();
+  if (route === "/admin/reports/monthly/send-now" && method === "POST") return sendMonthlyNow(query);
   if (route === "/admin/users" && method === "GET") return listUsers(query);
   if (route === "/admin/users/export" && method === "GET") return exportUsers(query);
 

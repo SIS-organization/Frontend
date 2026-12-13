@@ -1953,3 +1953,72 @@ export async function importActivities(file: File, resolveConflicts: boolean): P
   if (!isObject(raw)) throw new Error("Răspuns invalid la import.");
   return { created: count(raw.created), cancelledBookings: count(raw.cancelledBookings) };
 }
+
+// ===========================================================================
+// Raportul lunar pe e-mail — GET /admin/reports/monthly și
+// POST /admin/reports/monthly/send-now (KAN-113). În prima zi a fiecărei luni,
+// fiecare administrator activ primește automat raportul lunii trecute (PDF).
+// ===========================================================================
+
+const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+/** Câte trimiteri afișăm cel mult (serverul întoarce ultimele 100). */
+const MAX_MONTHLY_DELIVERIES = 100;
+
+/** O trimitere programată a raportului unei luni către un administrator. */
+export type MonthlyReportDelivery = {
+  /** Luna raportului, „YYYY-MM”. */
+  month: string;
+  adminId: string;
+  adminName: string;
+  status: DeliveryStatus;
+  attempts: number;
+  lastError: string | null;
+  sentAt: string | null;
+};
+
+/** Rezultatul „Trimite-mi acum”. `delivered = false`: e-mailurile sunt simulate pe server. */
+export type MonthlyReportSent = { month: string; sentTo: string; delivered: boolean };
+
+function parseMonthlyDelivery(raw: unknown): MonthlyReportDelivery | null {
+  if (!isObject(raw)) return null;
+  const month = typeof raw.month === "string" && MONTH_PATTERN.test(raw.month) ? raw.month : null;
+  const adminId = identifier(raw.adminId);
+  const status = oneOf(raw.status, DELIVERY_STATUSES);
+  if (!month || !adminId || !status) return null;
+  return {
+    month,
+    adminId,
+    adminName: text(raw.adminName) ?? "Administrator",
+    status,
+    attempts: count(raw.attempts),
+    lastError: text(raw.lastError),
+    sentAt: dateTime(raw.sentAt),
+  };
+}
+
+/** GET /admin/reports/monthly — trimiterile programate, cele mai noi primele. */
+export async function getMonthlyReportHistory(signal?: AbortSignal): Promise<MonthlyReportDelivery[]> {
+  const raw = await apiRequest<unknown>("/admin/reports/monthly", "GET", undefined, {}, { signal });
+  if (!Array.isArray(raw)) throw new Error("Răspuns invalid pentru istoricul rapoartelor lunare.");
+  return raw
+    .slice(0, MAX_MONTHLY_DELIVERIES)
+    .map(parseMonthlyDelivery)
+    .filter((d): d is MonthlyReportDelivery => d !== null);
+}
+
+/**
+ * POST /admin/reports/monthly/send-now?month=YYYY-MM — trimite acum raportul lunii
+ * doar administratorului curent (ex. pentru verificare). Trimiterile programate
+ * nu se schimbă. 503 `EMAIL_NOT_SENT` dacă serverul de e-mail nu răspunde.
+ */
+export async function sendMonthlyReportNow(month: string): Promise<MonthlyReportSent> {
+  if (!MONTH_PATTERN.test(month)) throw new Error("Lună invalidă.");
+  const raw = await apiRequest<unknown>(`/admin/reports/monthly/send-now?month=${month}`, "POST");
+  if (!isObject(raw)) throw new Error("Răspuns invalid la trimiterea raportului.");
+  const sentTo = typeof raw.sentTo === "string" ? raw.sentTo.slice(0, 254) : "";
+  return {
+    month: typeof raw.month === "string" && MONTH_PATTERN.test(raw.month) ? raw.month : month,
+    sentTo,
+    delivered: raw.delivered === true,
+  };
+}
