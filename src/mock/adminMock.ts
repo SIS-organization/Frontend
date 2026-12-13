@@ -12,6 +12,7 @@
 //   GET /admin/incidents/{id}, GET /admin/incidents/{id}/log, POST /admin/incidents/{id}/reopen
 //   GET /admin/reports/summary, GET /admin/reports/export (CSV)
 //   GET /admin/audit-log/export (CSV), GET /admin/notification-deliveries[/{id}], POST .../{id}/retry
+//   POST /admin/facilities, PUT / DELETE /admin/facilities/{facilityId} (lista: GET /facilities, în apiMock)
 // Se comportă ca backend-ul: fără token → 401, alt rol decât administrator → 403,
 // date invalide → 400 / 422, suprapuneri → 409. Răspunsurile au forma din Swagger.
 //
@@ -21,8 +22,20 @@
 
 import { ApiError, type HttpMethod } from "../api/client";
 import { mockRoleForToken } from "./authMock";
-import { facilityIds } from "./apiMock";
-import { facilities } from "./data";
+import type { AmenityCode, SportCode } from "../api/facilities";
+import { facilityResponse } from "./apiMock";
+import {
+  AMENITY_LABELS,
+  DEFAULT_CAMPUS,
+  SPORT_LABELS,
+  addFacility,
+  allFacilities,
+  deactivateFacility,
+  facilityIds,
+  replaceFacility,
+  storedFacility,
+  type StoredFacility,
+} from "./facilityStore";
 
 /** Numele canalelor, ca în interfață (descrierea intrării „Notificare retrimisă”). */
 const MOCK_CHANNEL_LABEL: Record<string, string> = { email: "E-mail", in_app: "În aplicație" };
@@ -58,8 +71,11 @@ function at(date: string, hour: number) {
   return `${date}T${String(hour).padStart(2, "0")}:00:00${offset}`;
 }
 
-const facilityName = (id: string) =>
-  facilities.find((f) => facilityIds[f.id] === id)?.name ?? "Facilitate";
+/** Numele curent al facilității (se schimbă dacă administratorul o redenumește). */
+const facilityName = (id: string) => storedFacility(id)?.name ?? "Facilitate";
+
+/** O facilitate cunoscută (inclusiv cele adăugate din „Administrare · Facilități”). */
+const knownFacility = (id: unknown): id is string => typeof id === "string" && storedFacility(id) !== undefined;
 
 type MockEntry = {
   facilityId: string;
@@ -376,7 +392,7 @@ function parseActivityBody(raw: unknown, existing?: MockActivity) {
   const calendarMessage = raw.calendarMessage === undefined ? "" : textField(raw, "calendarMessage", 0, 200, "Mesajul");
   if (raw.type !== "course" && raw.type !== "event") fail(400, "VALIDATION_ERROR", "Tip de activitate necunoscut.");
   const facilityId = raw.facilityId;
-  if (typeof facilityId !== "string" || !Object.values(facilityIds).includes(facilityId)) {
+  if (!knownFacility(facilityId)) {
     fail(400, "VALIDATION_ERROR", "Facilitate necunoscută.");
   }
   const start = localSlot(raw.startTime);
@@ -592,7 +608,7 @@ const MAX_BLOCK_HOURS = 7 * 24;
 function parseIncidentBody(raw: unknown) {
   if (!isObject(raw)) fail(400, "VALIDATION_ERROR", "Corpul cererii lipsește.");
   const facilityId = raw.facilityId;
-  if (typeof facilityId !== "string" || !Object.values(facilityIds).includes(facilityId)) {
+  if (!knownFacility(facilityId)) {
     fail(400, "VALIDATION_ERROR", "Facilitate necunoscută.");
   }
   if (!INCIDENT_TYPES.includes(raw.type as IncidentType)) fail(400, "VALIDATION_ERROR", "Tip de blocare necunoscut.");
@@ -813,8 +829,12 @@ function scheduleFor(date: string, facilityId: string | null) {
     date === today() ? "Astăzi" : new Date(`${date}T12:00:00Z`).toLocaleDateString("ro-RO", { day: "numeric", month: "short" });
   const range = (e: MockEntry) => `${String(e.from).padStart(2, "0")}:00–${String(e.to).padStart(2, "0")}:00`;
 
-  const facilitiesStatus = facilities.map((f) => {
-    const id = facilityIds[f.id];
+  const facilitiesStatus = allFacilities().map((f) => {
+    const id = f.id;
+    // O facilitate dezactivată din „Facilități” apare închisă (ca `closed` în backend).
+    if (!f.active) {
+      return { facilityId: id, name: f.name, status: "closed", statusLabel: "Dezactivată", note: "Nu mai primește rezervări" };
+    }
     const own = entries.filter((e) => e.facilityId === id);
     const block = own.find((e) => e.blockType === "repair" || e.blockType === "maintenance");
     const course = own.find((e) => e.blockType === "course" || e.blockType === "event");
@@ -835,7 +855,7 @@ function scheduleFor(date: string, facilityId: string | null) {
       name: f.name,
       status: "operational",
       statusLabel: id === BAZIN ? "Operațional" : "Operațională",
-      note: course ? `Curs USV · ${range(course)}` : id === BAZIN ? "4 culoare · 4 rezervări / oră" : "Fără blocări",
+      note: course ? `Curs USV · ${range(course)}` : id === BAZIN ? `${f.capacity} culoare · ${f.capacity} rezervări / oră` : "Fără blocări",
     };
   });
 
@@ -1322,8 +1342,8 @@ function reportSummary(query: URLSearchParams, facilityId: string | null) {
       counts.set(b.facility.id, row);
     }
   }
-  const byFacility = facilities
-    .map((f) => facilityIds[f.id])
+  const byFacility = allFacilities()
+    .map((f) => f.id)
     .filter((id) => !facilityId || id === facilityId)
     .map((id) => {
       const c = counts.get(id) ?? { upcoming: 0, completed: 0, cancelled: 0 };
@@ -1859,13 +1879,233 @@ function retryDelivery(id: string) {
   return delivery;
 }
 
+// ---------------------------------------------------------------------------
+// Facilități (KAN-82): POST /admin/facilities, PUT / DELETE /admin/facilities/{facilityId}
+// Aceleași reguli și coduri de eroare ca `app/schemas/admin_facility.py` și
+// `app/services/admin_facility_service.py` din backend.
+// ---------------------------------------------------------------------------
+
+const SPORT_CODES = Object.keys(SPORT_LABELS) as SportCode[];
+const AMENITY_CODES = Object.keys(AMENITY_LABELS) as AmenityCode[];
+/** Câmpurile din `FacilityWrite`; orice alt câmp (ex. `id`, `isActive`) → 400, ca în backend. */
+const FACILITY_FIELDS = new Set([
+  "name", "description", "campus", "imageUrl", "sports", "amenities",
+  "openingTime", "closingTime", "fullPrice", "reducedPrice", "capacity",
+]);
+const FACILITY_MAX_CAPACITY = 50;
+const FACILITY_MAX_PRICE = 10_000;
+/** Câte zile în viitor verificăm rezervările (mock-ul le creează zi cu zi). */
+const FACILITY_CHECK_DAYS = 14;
+/**
+ * Are caractere de control (ex. \x00, \x1b)? Nu au ce căuta în texte; descrierea
+ * poate avea totuși rânduri noi și tab-uri (`multiline`).
+ */
+function hasControlChars(value: string, multiline = false) {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (multiline && (char === "\n" || char === "\r" || char === "\t")) continue;
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** „Sală  de Sport” și „sala de sport” sunt același nume (fără diacritice, litere mari, spații în plus). */
+const facilityNameKey = (name: string) => normalize(name).split(/\s+/).filter(Boolean).join(" ");
+
+/** Un text pe un singur rând, cu spațiile strânse; `null` dacă e prea scurt / lung sau are caractere de control. */
+function singleLineText(value: unknown, min: number, max: number): string | null {
+  if (typeof value !== "string" || hasControlChars(value)) return null;
+  const cleaned = value.split(/\s+/).filter(Boolean).join(" ");
+  return cleaned.length >= min && cleaned.length <= max ? cleaned : null;
+}
+
+/** Lista de coduri (sporturi sau dotări), fără dubluri; `null` dacă apare un cod necunoscut. */
+function codeList<T extends string>(value: unknown, allowed: readonly T[]): T[] | null {
+  if (!Array.isArray(value) || value.some((code) => !(allowed as readonly unknown[]).includes(code))) return null;
+  return [...new Set(value as T[])];
+}
+
+/** Un preț în lei: 0–10 000, cu cel mult două zecimale. */
+function priceValue(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > FACILITY_MAX_PRICE) return null;
+  return Math.abs(Math.round(value * 100) - value * 100) < 1e-6 ? Math.round(value * 100) / 100 : null;
+}
+
+/** Verifică un corp `FacilityWrite`. `existing` = facilitatea editată (PUT): `capacity` lipsă rămâne neschimbată. */
+function parseFacilityBody(raw: unknown, existing?: StoredFacility): Omit<StoredFacility, "id" | "number" | "active"> {
+  if (!isObject(raw)) fail(400, "VALIDATION_ERROR", "Corpul cererii lipsește.");
+  const unknownField = Object.keys(raw).find((key) => !FACILITY_FIELDS.has(key));
+  if (unknownField) fail(400, "VALIDATION_ERROR", `Câmpul „${unknownField}” nu este permis.`);
+
+  const name = singleLineText(raw.name, 2, 100);
+  if (!name) fail(400, "VALIDATION_ERROR", "Numele: între 2 și 100 de caractere, pe un singur rând.");
+
+  let description: string | null = null;
+  if (raw.description !== undefined && raw.description !== null) {
+    if (typeof raw.description !== "string" || hasControlChars(raw.description, true) || raw.description.trim().length > 500) {
+      fail(400, "VALIDATION_ERROR", "Descrierea: cel mult 500 de caractere.");
+    }
+    description = raw.description.trim() || null;
+  }
+
+  let campus = DEFAULT_CAMPUS;
+  if (raw.campus !== undefined && raw.campus !== null) {
+    const value = singleLineText(raw.campus, 2, 150);
+    if (!value) fail(400, "VALIDATION_ERROR", "Campusul: între 2 și 150 de caractere.");
+    campus = value;
+  }
+
+  let imageUrl: string | null = null;
+  if (raw.imageUrl !== undefined && raw.imageUrl !== null) {
+    let url: URL | null = null;
+    try {
+      url = typeof raw.imageUrl === "string" && raw.imageUrl.length <= 500 ? new URL(raw.imageUrl) : null;
+    } catch {
+      url = null;
+    }
+    // Doar adrese web: fără `javascript:`, `data:` sau `file:`.
+    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
+      fail(400, "VALIDATION_ERROR", "Imaginea trebuie să fie o adresă http(s) de cel mult 500 de caractere.");
+    }
+    imageUrl = url.href;
+  }
+
+  const sports = codeList(raw.sports, SPORT_CODES);
+  if (!sports || sports.length === 0) fail(400, "VALIDATION_ERROR", "Alege cel puțin un sport din listă.");
+  const amenities = raw.amenities === undefined ? [] : codeList(raw.amenities, AMENITY_CODES);
+  if (!amenities) fail(400, "VALIDATION_ERROR", "Dotare necunoscută.");
+
+  const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const { openingTime, closingTime } = raw;
+  if (typeof openingTime !== "string" || typeof closingTime !== "string" || !clock.test(openingTime) || !clock.test(closingTime)) {
+    fail(400, "VALIDATION_ERROR", "Programul trebuie dat ca HH:MM.");
+  }
+  if (!openingTime.endsWith(":00") || !closingTime.endsWith(":00")) {
+    fail(400, "VALIDATION_ERROR", "Programul trebuie să înceapă și să se termine la ore fixe (ex. 08:00–21:00).");
+  }
+  if (closingTime <= openingTime) fail(400, "VALIDATION_ERROR", "Ora de închidere trebuie să fie după ora de deschidere.");
+
+  const fullPrice = priceValue(raw.fullPrice);
+  const reducedPrice = priceValue(raw.reducedPrice);
+  if (fullPrice === null || reducedPrice === null) {
+    fail(400, "VALIDATION_ERROR", "Prețurile: între 0 și 10 000 de lei, cu cel mult două zecimale.");
+  }
+  if (reducedPrice > fullPrice) fail(400, "INVALID_PRICING", "Prețul redus nu poate fi mai mare decât prețul întreg.");
+
+  let capacity = existing?.capacity ?? 1;
+  if (raw.capacity !== undefined && raw.capacity !== null) {
+    if (typeof raw.capacity !== "number" || !Number.isInteger(raw.capacity) || raw.capacity < 1 || raw.capacity > FACILITY_MAX_CAPACITY) {
+      fail(400, "VALIDATION_ERROR", `Capacitatea: un număr întreg între 1 și ${FACILITY_MAX_CAPACITY}.`);
+    }
+    capacity = raw.capacity;
+  }
+
+  return { name, description, campus, imageUrl, sports, amenities, openingTime, closingTime, capacity, fullPrice, reducedPrice };
+}
+
+/** Numele nu poate repeta numele altei facilități (nici al uneia dezactivate) → 409 FACILITY_NAME_TAKEN. */
+function ensureUniqueFacilityName(name: string, excludeId?: string) {
+  const wanted = facilityNameKey(name);
+  const other = allFacilities().find((f) => f.id !== excludeId && facilityNameKey(f.name) === wanted);
+  if (other) fail(409, "FACILITY_NAME_TAKEN", `Există deja o facilitate cu numele „${other.name}”.`);
+}
+
+function findStoredFacility(id: string): StoredFacility {
+  const facility = storedFacility(id);
+  if (!facility) fail(404, "NOT_FOUND", `Facilitatea ${id} nu există.`);
+  return facility;
+}
+
+/** Rezervările active ale facilității care nu s-au încheiat (din următoarele 14 zile ale mock-ului). */
+function futureActiveBookings(facilityId: string) {
+  const start = today();
+  for (let day = 0; day < FACILITY_CHECK_DAYS; day += 1) ensureDay(addDays(start, day));
+  const now = Date.now();
+  return [...bookings.values()].filter(
+    (b) => b.facility.id === facilityId && ACTIVE_BOOKING.includes(b.status) && Date.parse(b.endTime) > now,
+  );
+}
+
+/** Programul nou trebuie să cuprindă rezervările și activitățile USV neîncheiate → altfel 409 FACILITY_HOURS_CONFLICT. */
+function ensureHoursFit(facility: StoredFacility, next: { openingTime: string; closingTime: string }) {
+  if (facility.openingTime === next.openingTime && facility.closingTime === next.closingTime) return;
+  const open = Number(next.openingTime.slice(0, 2));
+  const close = Number(next.closingTime.slice(0, 2));
+  const outside = (from: number, to: number) => from < open || to > close;
+  const affectedBookings = futureActiveBookings(facility.id).filter((b) => outside(hourOf(b.startTime), hourOf(b.endTime))).length;
+  const start = today();
+  const affectedActivities = [...activities.values()].filter(
+    (a) =>
+      a.status === "published" &&
+      a.facilityId === facility.id &&
+      outside(a.from, a.to) &&
+      occurrences(a).some((date) => date >= start),
+  ).length;
+  if (affectedBookings || affectedActivities) {
+    fail(
+      409,
+      "FACILITY_HOURS_CONFLICT",
+      "Programul nou lasă în afară rezervări sau activități USV care nu s-au încheiat. Anulează-le sau mută-le întâi.",
+    );
+  }
+}
+
+/** Capacitatea nu poate scădea sub rezervările dintr-un interval → altfel 409 FACILITY_CAPACITY_CONFLICT. */
+function ensureCapacityFits(facility: StoredFacility, capacity: number) {
+  if (capacity >= facility.capacity) return;
+  const perSlot = new Map<string, number>();
+  for (const b of futureActiveBookings(facility.id)) perSlot.set(b.startTime, (perSlot.get(b.startTime) ?? 0) + 1);
+  const taken = Math.max(0, ...perSlot.values());
+  if (taken > capacity) {
+    fail(409, "FACILITY_CAPACITY_CONFLICT", `Există un interval cu ${taken} rezervări active; capacitatea nu poate fi mai mică.`);
+  }
+}
+
+/** POST /admin/facilities → 201 cu facilitatea creată (forma `Facility`). */
+function createFacility(raw: unknown) {
+  const values = parseFacilityBody(raw);
+  ensureUniqueFacilityName(values.name);
+  return facilityResponse(addFacility(values).id);
+}
+
+/** PUT /admin/facilities/{facilityId} → facilitatea actualizată. Merge și pentru una dezactivată, ca în backend. */
+function updateFacility(id: string, raw: unknown) {
+  const facility = findStoredFacility(id);
+  const values = parseFacilityBody(raw, facility);
+  ensureUniqueFacilityName(values.name, id);
+  ensureHoursFit(facility, values);
+  ensureCapacityFits(facility, values.capacity);
+  replaceFacility(id, values);
+  return facilityResponse(id);
+}
+
+/** DELETE /admin/facilities/{facilityId} → 204. Dezactivare („soft delete”): istoricul rămâne. */
+function removeFacility(id: string) {
+  const facility = findStoredFacility(id);
+  if (!facility.active) fail(409, "FACILITY_ALREADY_INACTIVE", "Facilitatea este deja dezactivată.");
+  const future = futureActiveBookings(id).length;
+  if (future > 0) {
+    fail(
+      409,
+      "FACILITY_HAS_FUTURE_BOOKINGS",
+      `Facilitatea are ${future} rezervări active care nu s-au încheiat. Anulează-le întâi (anulare administrativă sau închidere de mentenanță), ca utilizatorii să fie anunțați.`,
+    );
+  }
+  // Cine mai aștepta un loc aici nu îl mai poate primi.
+  for (const entry of waitlist.values()) {
+    if (entry.facilityId === id && (entry.status === "active" || entry.status === "offered")) entry.status = "expired";
+  }
+  deactivateFacility(id);
+  return undefined;
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
   const [route, queryString = ""] = path.split("?");
   const query = new URLSearchParams(queryString);
   const facilityId = query.get("facilityId");
-  if (facilityId && !Object.values(facilityIds).includes(facilityId)) {
+  if (facilityId && !knownFacility(facilityId)) {
     fail(400, "VALIDATION_ERROR", "Facilitate necunoscută.");
   }
 
@@ -1921,6 +2161,14 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
     if (!incidentRoute[2] && method === "GET") return incidentJson(findIncident(id));
     if (incidentRoute[2] === "/log" && method === "GET") return incidentLog(findIncident(id));
     if (incidentRoute[2] === "/reopen" && method === "POST") return reopenIncident(id, body);
+  }
+
+  // /admin/facilities[/{facilityId}]: id-ul trebuie să aibă forma permisă (fără „/”, „..” etc.).
+  if (route === "/admin/facilities" && method === "POST") return createFacility(body);
+  const facilityRoute = /^\/admin\/facilities\/([A-Za-z0-9_-]{1,64})$/.exec(route);
+  if (facilityRoute) {
+    if (method === "PUT") return updateFacility(facilityRoute[1], body);
+    if (method === "DELETE") return removeFacility(facilityRoute[1]);
   }
 
   // /admin/activities/{activityId}: id-ul trebuie să aibă forma permisă (fără „/”, „..” etc.).

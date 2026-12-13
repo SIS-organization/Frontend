@@ -1,4 +1,3 @@
-import { facilities } from "./data";
 import type { BookingResponse } from "../api/bookings";
 import { confirmPayment, getPayment, priceNewBooking, priceQuote, refundForCancellation, seedPaidBooking } from "./paymentsMock";
 import footballFieldImage from "../assets/facilities/football-field.jpg";
@@ -6,22 +5,27 @@ import fitnessRoomImage from "../assets/facilities/fitness-room.png";
 import swimmingPoolImage from "../assets/facilities/swimming-pool.jpg";
 import sportsHallImage from "../assets/facilities/sports-hall.jpg";
 import type {
-  AmenityCode,
   Facility,
   FacilityAvailability,
   FacilityListResponse,
   SlotCell,
   SlotStatus,
-  SportCode,
 } from "../api/facilities";
+import {
+  AMENITY_LABELS,
+  SPORT_LABELS,
+  allFacilities,
+  facilityIds,
+  shownDescription,
+  storedFacility,
+  type StoredFacility,
+} from "./facilityStore";
+
+// Id-urile facilităților inițiale sunt definite în facilityStore.ts (sursa comună a mock-urilor);
+// le exportăm și de aici, pentru codul care le importa deja din acest fișier.
+export { facilityIds };
 
 const timezone = "Europe/Bucharest";
-export const facilityIds: Record<number, string> = {
-  1: "e0b1cdd4-d6fd-49ef-a7bd-2be2c33a5b11",
-  2: "e0b1cdd4-d6fd-49ef-a7bd-2be2c33a5b12",
-  3: "e0b1cdd4-d6fd-49ef-a7bd-2be2c33a5b13",
-  4: "e0b1cdd4-d6fd-49ef-a7bd-2be2c33a5b14",
-};
 
 const facilityImages: Record<number, string> = {
   1: footballFieldImage,
@@ -31,23 +35,6 @@ const facilityImages: Record<number, string> = {
 };
 
 const mockBookings: BookingResponse[] = [];
-
-const sportCodes: Record<string, Array<{ code: SportCode; label: string }>> = {
-  Fotbal: [{ code: "football", label: "Fotbal" }],
-  Fitness: [{ code: "fitness", label: "Fitness" }],
-  Înot: [{ code: "swimming", label: "Înot" }],
-  "Baschet / Volei": [
-    { code: "basketball", label: "Baschet" },
-    { code: "volleyball", label: "Volei" },
-  ],
-};
-
-const amenityCodes: Record<string, { code: AmenityCode; label: string }> = {
-  Vestiare: { code: "changing_rooms", label: "Vestiare" },
-  Dușuri: { code: "showers", label: "Dușuri" },
-  Nocturnă: { code: "floodlights", label: "Nocturnă" },
-  Accesibil: { code: "accessibility", label: "Accesibilitate" },
-};
 
 function dateInBucharest(date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -97,10 +84,22 @@ function validDate(value: string | null): value is string {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function findFacility(id: string) {
-  const facility = facilities.find((item) => facilityIds[item.id] === id);
+/** Facilitatea din „baza de date” a mock-ului (inclusiv cele adăugate din administrare). */
+function findFacility(id: string): StoredFacility {
+  const facility = storedFacility(id);
   if (!facility) throw new Error(`Facility not found: ${id}`);
   return facility;
+}
+
+/** „08:00” → 8 (programul are mereu ore fixe). */
+const hourOf = (clock: string) => Number(clock.slice(0, 2));
+
+/**
+ * Numărul folosit pentru ocuparea „falsă, dar stabilă” a intervalelor: cel din data.ts
+ * la facilitățile inițiale, poziția din listă la cele adăugate din administrare.
+ */
+function patternNumber(facility: StoredFacility) {
+  return facility.number ?? allFacilities().indexOf(facility) + 1;
 }
 
 function slotsForDate(facilityId: string, date: string): SlotCell[] {
@@ -115,14 +114,20 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
   const currentHour = Number(nowParts.find((part) => part.type === "hour")?.value ?? 0);
   const currentMinute = Number(nowParts.find((part) => part.type === "minute")?.value ?? 0);
 
-  return Array.from({ length: 13 }, (_, index) => {
-    const hour = index + 8;
+  // Intervalele urmează programul facilității (modificabil din „Administrare · Facilități”).
+  const opening = hourOf(facility.openingTime);
+  const closing = hourOf(facility.closingTime);
+  return Array.from({ length: closing - opening }, (_, index) => {
+    const hour = index + opening;
     const isPast = date < today || (date === today && (hour < currentHour || (hour === currentHour && currentMinute > 0)));
-    const value = (facility.id * 11 + Number(date.slice(-2)) * 13 + hour * 5) % 11;
+    const value = (patternNumber(facility) * 11 + Number(date.slice(-2)) * 13 + hour * 5) % 11;
     const startTime = dateTimeInBucharest(date, hour);
     const endTime = dateTimeInBucharest(date, hour + 1);
+    // O facilitate dezactivată nu mai are intervale de rezervat (ca în backend: „Închis”).
     const status: SlotStatus = isPast
       ? "past"
+      : !facility.active
+        ? "closed"
       : mockBookings.some(
           (booking) =>
             booking.facility.id === facilityId &&
@@ -146,6 +151,7 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
       university_event: "Eveniment USV",
       maintenance: "Mentenanță",
       past: "Interval trecut",
+      closed: "Închis",
     };
 
     return {
@@ -171,14 +177,14 @@ function availabilityFor(facilityId: string, from: string, to: string): Facility
     throw new Error("Availability date range must be between 0 and 14 days");
   }
 
-  findFacility(facilityId);
+  const facility = findFacility(facilityId);
   const days = Array.from({ length: daysBetween + 1 }, (_, index) => {
     const date = new Date(fromTime + index * 86_400_000).toISOString().slice(0, 10);
     return {
       date,
       isToday: date === dateInBucharest(),
-      open: "08:00",
-      close: "21:00",
+      open: facility.openingTime,
+      close: facility.closingTime,
       slots: slotsForDate(facilityId, date),
     };
   });
@@ -193,33 +199,41 @@ function availabilityFor(facilityId: string, from: string, to: string): Facility
   };
 }
 
-function toFacilityResponse(facilityId: number, date: string): Facility {
-  const source = facilities.find((item) => item.id === facilityId);
-  if (!source) throw new Error(`Facility not found: ${facilityId}`);
-
-  const sports = sportCodes[source.sport] ?? [];
-  const amenities = source.amenities.map((label) => amenityCodes[label]).filter((item) => item !== undefined);
-  const nextFreeSlot =
-    slotsForDate(facilityIds[source.id], date).find((slot) => slot.status === "free" && slot.bookable) ?? null;
+/**
+ * Facilitatea în forma din API (`Facility` din Swagger, plus `pricing` și `capacity`,
+ * pe care le trimite și backend-ul). Cele dezactivate apar `closed`, fără loc liber.
+ */
+function toFacilityResponse(source: StoredFacility, date: string): Facility {
+  const nextFreeSlot = source.active
+    ? (slotsForDate(source.id, date).find((slot) => slot.status === "free" && slot.bookable) ?? null)
+    : null;
 
   return {
-    id: facilityIds[source.id],
+    id: source.id,
     name: source.name,
-    description: `${sports.map((sport) => sport.label).join(" · ")} · ${amenities.map((amenity) => amenity.label).join(" · ")}`,
-    campus: "Campus USV",
-    imageUrl: facilityImages[source.id],
-    sports,
-    amenities,
-    status: "operational",
+    description: shownDescription(source),
+    campus: source.campus,
+    // Facilitățile inițiale au imaginile incluse în aplicație; cele noi, adresa dată de administrator.
+    imageUrl: source.imageUrl ?? (source.number !== null ? facilityImages[source.number] : null),
+    sports: source.sports.map((code) => ({ code, label: SPORT_LABELS[code] })),
+    amenities: source.amenities.map((code) => ({ code, label: AMENITY_LABELS[code] })),
+    status: source.active ? "operational" : "closed",
     statusNote: null,
-    openingTime: "08:00",
-    closingTime: "21:00",
+    openingTime: source.openingTime,
+    closingTime: source.closingTime,
     slotDurationMinutes: 60,
     timezone,
     nextFreeSlot: nextFreeSlot
       ? { startTime: nextFreeSlot.startTime, endTime: nextFreeSlot.endTime }
       : null,
+    pricing: { currency: "RON", fullPrice: source.fullPrice, reducedPrice: source.reducedPrice },
+    capacity: source.capacity,
   };
+}
+
+/** Facilitatea `id` în forma din API (răspunsul la POST / PUT /admin/facilities în adminMock). */
+export function facilityResponse(id: string): Facility {
+  return toFacilityResponse(findFacility(id), dateInBucharest());
 }
 
 function listFacilities(path: string): FacilityListResponse {
@@ -237,8 +251,8 @@ function listFacilities(path: string): FacilityListResponse {
     throw new Error("Invalid facility pagination parameters");
   }
 
-  const items = facilities
-    .map((item) => toFacilityResponse(item.id, date))
+  const items = allFacilities()
+    .map((item) => toFacilityResponse(item, date))
     .filter((item) => includeUnavailable || item.status === "operational")
     .filter((item) => !sport || item.sports.some((entry) => entry.code === sport))
     .filter((item) => requiredAmenities.every((code) => item.amenities.some((amenity) => amenity.code === code)))
@@ -351,8 +365,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
     const facilityMatch = path.match(/^\/facilities\/([^/?]+)$/);
     if (facilityMatch) {
       const id = decodeURIComponent(facilityMatch[1]);
-      const facility = findFacility(id);
-      return toFacilityResponse(facility.id, dateInBucharest());
+      return toFacilityResponse(findFacility(id), dateInBucharest());
     }
   }
 
@@ -380,7 +393,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       facility: {
         id: payload.facilityId,
         name: facility.name,
-        campus: "Campus USV",
+        campus: facility.campus,
       },
       startTime: payload.startTime,
       endTime: payload.endTime,
@@ -391,7 +404,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
       // pentru rezervarea făcută chiar acum, ca la backend-ul real.
       createdAt: new Date().toISOString(),
     };
-    const quote = priceQuote(facility.id, payload.facilityId, payload.startTime, mockBookings);
+    const quote = priceQuote(payload.facilityId, payload.startTime, mockBookings);
     priceNewBooking(booking, quote, payload.expectedPrice);
     mockBookings.push(booking);
     return { success: true, data: booking };
@@ -401,7 +414,8 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
     const query = new URLSearchParams(path.split("?")[1]);
     const facilityId = query.get("facilityId") ?? "";
     const startTime = query.get("startTime") ?? "";
-    return { success: true, data: priceQuote(findFacility(facilityId).id, facilityId, startTime, mockBookings) };
+    // Facilitatea trebuie să existe (altfel eroare, ca până acum); prețurile vin din facilityStore.
+    return { success: true, data: priceQuote(findFacility(facilityId).id, startTime, mockBookings) };
   }
 
   const paymentMatch = path.match(/^\/payments\/([^/?]+)$/);
@@ -498,7 +512,7 @@ function seedBooking(
   const booking: BookingResponse = {
     id,
     code,
-    facility: { id: apiId, name: facility.name, campus: "Campus USV" },
+    facility: { id: apiId, name: facility.name, campus: facility.campus },
     startTime: dateTimeInBucharest(date, hour),
     endTime: dateTimeInBucharest(date, hour + 1),
     durationMinutes: 60,
@@ -507,7 +521,7 @@ function seedBooking(
     priceTier: "reduced",
     createdAt: status === "confirmed" && date === dateInBucharest() ? new Date().toISOString() : dateTimeInBucharest(shiftDate(date, -3), 10),
   };
-  seedPaidBooking(booking, facilityId, card);
+  seedPaidBooking(booking, card);
   mockBookings.push(booking);
 }
 

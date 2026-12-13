@@ -40,6 +40,16 @@ export type Facility = {
   slotDurationMinutes?: number;
   timezone?: string;
   nextFreeSlot?: TimeSlot | null;
+  /** Prețurile unui interval de 60 de minute (backend: `FacilityPricing`). */
+  pricing?: FacilityPricing;
+  /** Câte rezervări simultane acceptă facilitatea (ex. 4 culoare la bazin). */
+  capacity?: number;
+};
+
+export type FacilityPricing = {
+  currency: "RON";
+  fullPrice: number;
+  reducedPrice: number;
 };
 
 export type TimeSlot = {

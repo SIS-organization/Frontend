@@ -4,6 +4,7 @@ import AdminActivityManagePage from "./pages/AdminActivityManagePage";
 import AdminActivityNewPage from "./pages/AdminActivityNewPage";
 import AdminBlockFacilityPage from "./pages/AdminBlockFacilityPage";
 import AdminBookingsPage from "./pages/AdminBookingsPage";
+import AdminFacilitiesPage from "./pages/AdminFacilitiesPage";
 import AdminHelpPage from "./pages/AdminHelpPage";
 import AdminIncidentPage from "./pages/AdminIncidentPage";
 import AdminJournalPage from "./pages/AdminJournalPage";
@@ -24,6 +25,8 @@ import AdminUsersPage from "./pages/AdminUsersPage";
 //   /admin/orar/activitati/:id     → „Gestionează activitatea USV”
 //   /admin/orar/blocare            → „Blocare pentru mentenanță”
 //   /admin/orar/incidente/:id      → „Deblocare anticipată” (detalii, istoric, redeschidere)
+// Secțiunea „Facilități”:
+//   /admin/facilitati              → lista facilităților (adaugă, editează, dezactivează)
 // Secțiunea „Rezervări”:
 //   /admin/rezervari               → lista rezervărilor (file, căutare, filtre)
 // Secțiunea „Utilizatori”:
@@ -45,6 +48,7 @@ export default function AdminApp() {
         <Route path="orar/activitati/:activityId" element={<AdminActivityManagePage />} />
         <Route path="orar/blocare" element={<AdminBlockFacilityPage />} />
         <Route path="orar/incidente/:incidentId" element={<AdminIncidentPage />} />
+        <Route path="facilitati" element={<AdminFacilitiesPage />} />
         <Route path="rezervari" element={<AdminBookingsPage />} />
         <Route path="utilizatori" element={<AdminUsersPage />} />
         <Route path="utilizatori/:userId" element={<AdminUserProfilePage />} />

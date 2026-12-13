@@ -2,19 +2,26 @@ import { ApiError, getAuthToken } from "../api/client";
 import type { BookingResponse } from "../api/bookings";
 import type { Money, Payment, PriceQuote } from "../api/payments";
 import { mockRoleForToken } from "./authMock";
+import { storedFacility } from "./facilityStore";
 
 // Plățile în modul mock, după regulile din backend (branch-ul lui Iustin):
-//  - prețurile vin din migrarea `2026-12-10_payments.sql` (lei / interval de 60 de minute);
+//  - prețurile (lei / interval de 60 de minute) sunt ale fiecărei facilități din facilityStore.ts;
 //  - studenții și cadrele didactice au primele 4 rezervări din lună la preț redus;
 //  - rezervarea nouă așteaptă plata 15 minute, apoi se anulează și intervalul se eliberează;
 //  - tokenurile de test sunt aceleași ca în `payment_processor.py`.
 
-const PRICES: Record<number, { full: number; reduced: number }> = {
-  1: { full: 40, reduced: 15 }, // teren de fotbal
-  2: { full: 25, reduced: 10 }, // sală fitness
-  3: { full: 30, reduced: 12 }, // bazin de înot
-  4: { full: 35, reduced: 15 }, // sală de sport
-};
+/** Prețurile folosite dacă facilitatea nu mai există în mock (nu ar trebui să se întâmple). */
+const FALLBACK_PRICES = { full: 35, reduced: 15 };
+
+/**
+ * Prețurile unui interval de 60 de minute la facilitate (lei). Vin din facilityStore.ts,
+ * deci o modificare făcută din „Administrare · Facilități” se vede imediat la rezervare.
+ */
+function pricesOf(facilityId: string) {
+  const facility = storedFacility(facilityId);
+  return facility ? { full: facility.fullPrice, reduced: facility.reducedPrice } : FALLBACK_PRICES;
+}
+
 const MONTHLY_REDUCED = 4;
 const PAYMENT_TIMEOUT_MINUTES = 15;
 
@@ -40,12 +47,11 @@ function hasReducedPrice() {
 }
 
 export function priceQuote(
-  facilityNumber: number,
   facilityId: string,
   startTime: string,
   bookings: BookingResponse[],
 ): PriceQuote {
-  const prices = PRICES[facilityNumber] ?? { full: 35, reduced: 15 };
+  const prices = pricesOf(facilityId);
   const reduced = hasReducedPrice();
   const used = bookings.filter(
     (booking) =>
@@ -169,8 +175,8 @@ export function getPayment(paymentId: string): Payment {
 }
 
 /** Rezervările demo din „Programările mele” sunt deja plătite. */
-export function seedPaidBooking(booking: BookingResponse, facilityNumber: number, token: keyof typeof SUCCESS) {
-  const prices = PRICES[facilityNumber] ?? { full: 35, reduced: 15 };
+export function seedPaidBooking(booking: BookingResponse, token: keyof typeof SUCCESS) {
+  const prices = pricesOf(booking.facility.id);
   const amount = lei(booking.priceTier === "full" ? prices.full : prices.reduced);
   const paidAt = booking.createdAt ?? new Date().toISOString();
   receiptCounter += 1;

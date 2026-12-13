@@ -1593,3 +1593,221 @@ export async function exportReport(params: ReportQuery & { format: ReportFormat 
   query.set("format", params.format);
   return apiDownload(`/admin/reports/export?${query.toString()}`);
 }
+
+// ===========================================================================
+// Facilități — POST /admin/facilities, PUT / DELETE /admin/facilities/{facilityId}
+// (KAN-82). Lista vine din catalogul public GET /facilities?includeUnavailable=true,
+// care întoarce și facilitățile dezactivate (cu starea `closed`).
+// ===========================================================================
+
+export type SportCode = "football" | "fitness" | "swimming" | "basketball" | "volleyball" | "tennis";
+export type AmenityCode =
+  | "changing_rooms"
+  | "showers"
+  | "floodlights"
+  | "accessibility"
+  | "cardio"
+  | "weights"
+  | "swim_lanes"
+  | "bleachers"
+  | "sports_flooring";
+
+/** Sporturile permise de backend (`SportCode`), cu etichetele din `facility_catalog.py`. */
+export const SPORT_OPTIONS: readonly { code: SportCode; label: string }[] = [
+  { code: "football", label: "Fotbal" },
+  { code: "fitness", label: "Fitness" },
+  { code: "swimming", label: "Înot" },
+  { code: "basketball", label: "Baschet" },
+  { code: "volleyball", label: "Volei" },
+  { code: "tennis", label: "Tenis" },
+];
+
+/** Dotările permise de backend (`AmenityCode`), cu etichetele din `facility_catalog.py`. */
+export const AMENITY_OPTIONS: readonly { code: AmenityCode; label: string }[] = [
+  { code: "changing_rooms", label: "Vestiare" },
+  { code: "showers", label: "Dușuri" },
+  { code: "floodlights", label: "Nocturnă" },
+  { code: "accessibility", label: "Accesibilitate" },
+  { code: "cardio", label: "Aparate cardio" },
+  { code: "weights", label: "Greutăți" },
+  { code: "swim_lanes", label: "Culoare de înot" },
+  { code: "bleachers", label: "Tribune" },
+  { code: "sports_flooring", label: "Parchet sportiv" },
+];
+
+const SPORT_CODES = SPORT_OPTIONS.map((o) => o.code);
+const AMENITY_CODES = AMENITY_OPTIONS.map((o) => o.code);
+
+/** Limitele din `FacilityWrite` (backend: `app/schemas/admin_facility.py`). */
+export const FACILITY_LIMITS = {
+  nameMin: 2,
+  nameMax: 100,
+  descriptionMax: 500,
+  campusMin: 2,
+  campusMax: 150,
+  imageUrlMax: 500,
+  capacityMax: 50,
+  priceMax: 10_000,
+} as const;
+
+/** Facilitatea, așa cum o vede pagina de administrare. */
+export type AdminFacility = {
+  id: string;
+  name: string;
+  description: string;
+  campus: string;
+  /** Doar adrese http(s) absolute; altfel `null` (ex. imaginea inclusă în aplicație, în modul mock). */
+  imageUrl: string | null;
+  sports: SportCode[];
+  amenities: AmenityCode[];
+  /** `closed` = dezactivată (backend: `is_active = false`). */
+  status: FacilityStatus;
+  statusNote: string | null;
+  /** „HH:00”. */
+  openingTime: string;
+  closingTime: string;
+  /** Rezervări simultane; `null` dacă serverul nu trimite câmpul. */
+  capacity: number | null;
+  /** Prețurile unui interval de 60 de minute (lei); `null` dacă serverul nu le trimite. */
+  fullPrice: number | null;
+  reducedPrice: number | null;
+};
+
+/** Corpul pentru creare / editare (`FacilityWrite` din contract, plus extensia `capacity`). */
+export type FacilityInput = {
+  name: string;
+  description: string | null;
+  campus: string | null;
+  imageUrl: string | null;
+  sports: SportCode[];
+  amenities: AmenityCode[];
+  openingTime: string;
+  closingTime: string;
+  capacity: number;
+  fullPrice: number;
+  reducedPrice: number;
+};
+
+/** Un text lung (descrierea), cu limita lui; `""` dacă lipsește. */
+function longText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+/** Adresa imaginii, dacă e o adresă web obișnuită (http / https). Altfel `null`. */
+export function safeImageUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > FACILITY_LIMITS.imageUrlMax) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Un preț în lei (0–10 000), sau `null`. */
+function price(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= FACILITY_LIMITS.priceMax ? value : null;
+}
+
+/** Codurile sporturilor / dotărilor: din `[{ code, label }]` (răspuns) păstrăm doar codurile cunoscute. */
+function codes<T extends string>(value: unknown, allowed: readonly T[]): T[] {
+  const found = list(value).map((entry) => (isObject(entry) ? entry.code : entry));
+  return [...new Set(found.filter((code): code is T => typeof code === "string" && (allowed as readonly string[]).includes(code)))];
+}
+
+export function parseAdminFacility(raw: unknown): AdminFacility | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const name = text(raw.name);
+  const status = oneOf(raw.status, FACILITY_STATUSES);
+  const opening = wholeHour(raw.openingTime);
+  const closing = wholeHour(raw.closingTime);
+  if (!id || !name || !status || opening === null || closing === null || closing <= opening) return null;
+  const pricing = isObject(raw.pricing) ? raw.pricing : {};
+  const capacity =
+    typeof raw.capacity === "number" && Number.isInteger(raw.capacity) && raw.capacity >= 1 && raw.capacity <= FACILITY_LIMITS.capacityMax
+      ? raw.capacity
+      : null;
+  return {
+    id,
+    name,
+    description: longText(raw.description, FACILITY_LIMITS.descriptionMax),
+    campus: text(raw.campus) ?? "",
+    imageUrl: safeImageUrl(raw.imageUrl),
+    sports: codes(raw.sports, SPORT_CODES),
+    amenities: codes(raw.amenities, AMENITY_CODES),
+    status,
+    statusNote: text(raw.statusNote),
+    openingTime: raw.openingTime as string,
+    closingTime: raw.closingTime as string,
+    capacity,
+    fullPrice: price(pricing.fullPrice),
+    reducedPrice: price(pricing.reducedPrice),
+  };
+}
+
+/** Câte pagini de 100 citim cel mult din catalog (500 de facilități ajung din plin). */
+const FACILITY_PAGES = 5;
+
+/** GET /facilities?includeUnavailable=true — toate facilitățile, inclusiv cele dezactivate. */
+export async function getAdminFacilities(signal?: AbortSignal): Promise<AdminFacility[]> {
+  const result: AdminFacility[] = [];
+  for (let page = 1; page <= FACILITY_PAGES; page += 1) {
+    const query = new URLSearchParams({ includeUnavailable: "true", page: String(page), pageSize: "100" });
+    const raw = await apiRequest<unknown>(`/facilities?${query.toString()}`, "GET", undefined, {}, { signal });
+    if (!isObject(raw)) throw new Error("Răspuns invalid pentru lista facilităților.");
+    for (const item of list(raw.items)) {
+      const facility = parseAdminFacility(item);
+      if (facility && !result.some((f) => f.id === facility.id)) result.push(facility);
+    }
+    if (page >= count(raw.totalPages)) break;
+  }
+  return result;
+}
+
+/**
+ * Trimitem doar câmpurile din `FacilityWrite`: backend-ul refuză orice alt câmp (400).
+ * Textele goale devin `null` (descrierea se golește, campusul revine la „Campus USV”).
+ */
+function facilityBody(input: FacilityInput) {
+  return {
+    name: input.name,
+    description: input.description || null,
+    campus: input.campus || null,
+    imageUrl: input.imageUrl || null,
+    sports: input.sports,
+    amenities: input.amenities,
+    openingTime: input.openingTime,
+    closingTime: input.closingTime,
+    capacity: input.capacity,
+    fullPrice: input.fullPrice,
+    reducedPrice: input.reducedPrice,
+  };
+}
+
+/** POST /admin/facilities — adaugă facilitatea (201). Se trece în jurnal (`facility_created`). */
+export async function createFacility(input: FacilityInput): Promise<AdminFacility> {
+  const facility = parseAdminFacility(await apiRequest<unknown>("/admin/facilities", "POST", facilityBody(input)));
+  if (!facility) throw new Error("Răspuns invalid la adăugarea facilității.");
+  return facility;
+}
+
+/**
+ * PUT /admin/facilities/{facilityId} — înlocuiește câmpurile facilității.
+ * 409 dacă programul nou lasă în afară rezervări / activități sau dacă
+ * capacitatea scade sub rezervările dintr-un interval.
+ */
+export async function updateFacility(id: string, input: FacilityInput): Promise<AdminFacility> {
+  const facility = parseAdminFacility(await apiRequest<unknown>(`/admin/facilities/${idPath(id)}`, "PUT", facilityBody(input)));
+  if (!facility) throw new Error("Răspuns invalid la salvarea facilității.");
+  return facility;
+}
+
+/**
+ * DELETE /admin/facilities/{facilityId} — dezactivează facilitatea (204). Rămâne în
+ * istoric și în catalog (`closed`), dar nu mai poate fi rezervată. 409 dacă are
+ * rezervări active neîncheiate sau dacă e deja dezactivată.
+ */
+export async function deactivateFacility(id: string): Promise<void> {
+  await apiRequest<unknown>(`/admin/facilities/${idPath(id)}`, "DELETE");
+}

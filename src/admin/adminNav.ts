@@ -1,5 +1,6 @@
 import type { ComponentType, SVGProps } from "react";
 import {
+  BuildingIcon,
   CalendarRangeIcon,
   ChartIcon,
   CircleHelpIcon,
@@ -26,6 +27,8 @@ export type AdminSection = {
 // Toate secțiunile sunt implementate; „Cont și preferințe” din Figma a fost scoasă din administrare.
 export const adminSections: AdminSection[] = [
   { path: "orar", label: "Orar și incidente", Icon: CalendarRangeIcon, ready: true },
+  // Nu e în Figma: administrarea facilităților (KAN-82), adăugată după orar.
+  { path: "facilitati", label: "Facilități", Icon: BuildingIcon, ready: true },
   { path: "rezervari", label: "Rezervări", Icon: ClipboardListIcon, ready: true },
   { path: "utilizatori", label: "Utilizatori", Icon: UsersIcon, ready: true },
   { path: "rapoarte", label: "Rapoarte", Icon: ChartIcon, ready: true },
