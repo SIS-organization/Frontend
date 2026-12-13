@@ -10,6 +10,7 @@ import { bucharestParts, formatTimeRange } from "../time";
 /** Culoarea statusului (ca în Figma: doar textul colorat). */
 const STATUS_TEXT: Record<BookingStatus, string> = {
   confirmed: "text-primary",
+  pending_payment: "text-[#926018]",
   completed: "text-primary",
   in_verification: "text-[#926018]",
   awaiting_transfer: "text-[#926018]",

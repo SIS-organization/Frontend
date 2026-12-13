@@ -1,6 +1,7 @@
 // Mock pentru rutele /admin/* din contract:
 //   GET  /admin/schedule, GET /admin/bookings, GET /admin/bookings/{bookingId}
-//   POST /admin/bookings/{bookingId}/cancel
+//   POST /admin/bookings/{bookingId}/cancel (rambursează integral plata încasată)
+//   GET /admin/payments/{paymentId}, POST /admin/payments/{paymentId}/refund
 //   GET  /admin/waitlist, GET /admin/bookings/export (CSV)
 //   GET  /admin/users, GET /admin/users/export (CSV)
 //   GET  /admin/users/{userId}, GET /admin/users/{userId}/bookings
@@ -440,7 +441,7 @@ function parseActivityBody(raw: unknown, existing?: MockActivity) {
   };
 }
 
-const ACTIVE_BOOKING = ["confirmed", "in_verification", "awaiting_transfer"];
+const ACTIVE_BOOKING = ["confirmed", "pending_payment", "in_verification", "awaiting_transfer"];
 const overlaps = (aFrom: number, aTo: number, bFrom: number, bTo: number) => aFrom < bTo && bFrom < aTo;
 const hourOf = (iso: string) => localSlot(iso)?.hour ?? -1;
 
@@ -497,6 +498,7 @@ function createActivity(raw: unknown) {
     b.cancelReason = `Interval rezervat pentru „${input.name}”.`;
     b.cancelledAt = now;
     b.quotaRefunded = b.usesIncludedQuota;
+    settlePayment(b, "university_activity", b.cancelReason, now);
   }
   activityCounter += 1;
   const activity: MockActivity = {
@@ -549,6 +551,7 @@ function updateActivity(id: string, raw: unknown) {
     b.cancelReason = `Interval rezervat pentru „${input.name}”.`;
     b.cancelledAt = now;
     b.quotaRefunded = b.usesIncludedQuota;
+    settlePayment(b, "university_activity", b.cancelReason, now);
   }
   Object.assign(activity, {
     name: input.name,
@@ -709,6 +712,7 @@ function createIncident(raw: unknown) {
     b.cancelReason = input.publicReason;
     b.cancelledAt = now;
     b.quotaRefunded = b.usesIncludedQuota;
+    settlePayment(b, "maintenance", b.cancelReason, now);
   }
   incidentCounter += 1;
   const id = `inc-new-${incidentCounter}`;
@@ -999,7 +1003,18 @@ function seedBookings(date: string) {
       cancelReason: null as string | null,
       cancelledAt: null as string | null,
       quotaRefunded: false,
+      // Plata (KAN-93): tariful și prețul fixate la creare (studenți și cadre didactice: preț redus,
+      // extern: preț întreg; prețurile din facilityStore) și starea plății.
+      priceTier: (role === "external" ? "full" : "reduced") as "reduced" | "full",
+      price: 0,
+      paymentStatus: "succeeded" as PaymentState,
+      paymentAttempts: 1,
+      paymentFailure: null as string | null,
+      card: index % 2 === 0 ? { brand: "visa", last4: "4242" } : { brand: "mastercard", last4: "4444" },
+      refund: null as MockRefund | null,
     };
+    const prices = storedFacility(facilityId);
+    booking.price = prices ? (booking.priceTier === "reduced" ? prices.reducedPrice : prices.fullPrice) : 0;
     if (index === CANCELLED_SLOT) {
       booking.status = "cancelled";
       booking.cancelledBy = "user";
@@ -1011,10 +1026,53 @@ function seedBookings(date: string) {
       const latest = Date.now() - (71 + daysAhead * 37) * 60_000;
       booking.cancelledAt = new Date(Math.min(Date.parse(booking.startTime) - 86_400_000, latest)).toISOString();
       booking.quotaRefunded = booking.usesIncludedQuota;
+      // Anulată de titular, cu mai mult de 2 ore înainte: plata i-a fost rambursată integral.
+      settlePayment(booking, "user", booking.cancelReason, booking.cancelledAt);
     }
     return [booking];
   });
+  // Mâine, prima rezervare așteaptă încă plata (o încercare cu cardul a fost refuzată).
+  if (date === addDays(today(), 1)) {
+    const waiting = seeded.find((b) => b.status === "confirmed");
+    if (waiting) {
+      waiting.status = "pending_payment";
+      waiting.paymentStatus = "pending";
+      waiting.paymentAttempts = 2;
+      waiting.paymentFailure = "Cardul a fost refuzat de bancă.";
+    }
+  }
   return seeded;
+}
+
+// ---------------------------------------------------------------------------
+// Plățile rezervărilor (KAN-93/96): GET /admin/payments/{paymentId} și
+// POST /admin/payments/{paymentId}/refund. Plata unei rezervări are id-ul `pay-<rezervare>`.
+// ---------------------------------------------------------------------------
+
+/** Starea plății (`PaymentStatus` din contract). */
+type PaymentState = "pending" | "succeeded" | "failed" | "expired" | "cancelled" | "refunded";
+
+/** O rambursare integrală (`Refund`). */
+type MockRefund = { amount: number; initiatedBy: string; reason: string | null; createdAt: string };
+
+const lei = (amount: number) => ({ amount, currency: "RON" });
+
+/**
+ * Ce se întâmplă cu plata când rezervarea se anulează (ca în backend): o plată încasată se
+ * rambursează integral, una în așteptare se anulează.
+ */
+function settlePayment(
+  b: { price: number; paymentStatus: PaymentState; refund: MockRefund | null },
+  initiatedBy: string,
+  reason: string | null,
+  when: string | null = null,
+) {
+  if (b.paymentStatus === "succeeded" && b.price > 0) {
+    b.paymentStatus = "refunded";
+    b.refund = { amount: b.price, initiatedBy, reason, createdAt: when ?? new Date().toISOString() };
+  } else if (b.paymentStatus === "pending" || b.paymentStatus === "failed") {
+    b.paymentStatus = "cancelled";
+  }
 }
 
 function requireAdmin(token: string | null | undefined) {
@@ -1065,8 +1123,7 @@ function bookingDetails(id: string) {
         : { month, included: null, used: counted, remaining: null, resetsOn, priority: false, limitReached: false, appliesTo: "external_none" };
 
   return {
-    ...booking,
-    status: shownStatus(booking),
+    ...bookingJson(booking),
     createdAt,
     updatedAt: booking.cancelledAt ?? createdAt,
     canCancel: booking.status === "confirmed" && Date.parse(booking.startTime) > Date.now(),
@@ -1094,6 +1151,7 @@ function cancelBookingAsAdmin(id: string, raw: unknown) {
   booking.cancelReason = reason;
   booking.cancelledAt = new Date().toISOString();
   booking.quotaRefunded = booking.usesIncludedQuota;
+  settlePayment(booking, "administrator", reason, booking.cancelledAt);
   // Locul eliberat se oferă primei persoane din coada acelui interval (30 de minute ca să răspundă).
   const next = [...waitlist.values()]
     .filter((w) => w.facilityId === booking.facility.id && w.startTime === booking.startTime && w.status === "active")
@@ -1103,9 +1161,10 @@ function cancelBookingAsAdmin(id: string, raw: unknown) {
     next.offerExpiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
   }
   return {
-    booking,
+    booking: bookingJson(booking),
     quotaRestored: booking.quotaRefunded,
     waitlistNotified: next ? 1 : 0,
+    refund: booking.refund ? refundJson(booking, booking.refund) : null,
   };
 }
 
@@ -1194,7 +1253,7 @@ function listBookings(query: URLSearchParams, facilityId: string | null) {
       // Contorul listei de așteptare folosește aceleași filtre (fără filă).
       waitlist: waitlistFor(query, facilityId).length,
     },
-    items: items.slice(start, start + pageSize).map((b) => ({ ...b, status: shownStatus(b, now) })),
+    items: items.slice(start, start + pageSize).map((b) => bookingJson(b, now)),
   };
 }
 
@@ -1597,7 +1656,7 @@ function userBookings(id: string, query: URLSearchParams) {
     pageSize,
     totalItems: items.length,
     totalPages: Math.max(1, Math.ceil(items.length / pageSize)),
-    items: items.slice(start, start + pageSize).map((b) => ({ ...b, status: shownStatus(b, now) })),
+    items: items.slice(start, start + pageSize).map((b) => bookingJson(b, now)),
   };
 }
 
@@ -2506,6 +2565,134 @@ function occupancyReport(query: URLSearchParams, facilityId: string | null) {
   return { dateFrom: from, dateTo: to, overall: occTotals(overall), facilities: result };
 }
 
+/** Rezervarea în forma din API: statusul afișat, prețul și plata pe scurt (fără câmpurile interne). */
+function bookingJson(b: MockBooking, now = Date.now()) {
+  const { paymentStatus, price, ...rest } = b;
+  // Câmpurile interne ale plății nu ajung în răspuns (ca în backend, unde plata e separată).
+  const visible: Partial<typeof rest> = { ...rest };
+  delete visible.paymentAttempts;
+  delete visible.paymentFailure;
+  delete visible.card;
+  delete visible.refund;
+  return {
+    ...visible,
+    status: shownStatus(b, now),
+    price: lei(price),
+    payment:
+      price > 0
+        ? {
+            id: `pay-${b.id}`,
+            status: paymentStatus,
+            amount: lei(price),
+            paidAt: paymentPaidAt(b),
+            refundedAmount: b.refund ? lei(b.refund.amount) : null,
+          }
+        : null,
+    paymentDueAt: b.status === "pending_payment" ? paymentExpiresAt() : null,
+  };
+}
+
+/** Plata s-a făcut la 2 minute după crearea rezervării (doar dacă a fost încasată). */
+function paymentPaidAt(b: MockBooking) {
+  if (b.paymentStatus !== "succeeded" && b.paymentStatus !== "refunded") return null;
+  return new Date(Date.parse(bookingCreatedAt(b)) + 2 * 60_000).toISOString();
+}
+
+/** Termenul de plată: 15 minute de acum (rezervarea demo „așteaptă plata” rămâne mereu valabilă). */
+function paymentExpiresAt() {
+  return new Date(Date.now() + 15 * 60_000).toISOString();
+}
+
+function refundJson(b: MockBooking, r: MockRefund) {
+  return {
+    id: `ref-${b.id}`,
+    paymentId: `pay-${b.id}`,
+    amount: lei(r.amount),
+    initiatedBy: r.initiatedBy,
+    reason: r.reason,
+    status: "succeeded",
+    createdAt: r.createdAt,
+    completedAt: r.createdAt,
+  };
+}
+
+/** Rezervarea plății `pay-<rezervare>` (ziua ei se creează la nevoie). */
+function bookingForPayment(paymentId: string): MockBooking {
+  const bookingId = paymentId.startsWith("pay-") ? paymentId.slice(4) : "";
+  const day = /^b-(\d{4}-\d{2}-\d{2})-\d+$/.exec(bookingId)?.[1];
+  if (day && validDate(day)) ensureDay(day);
+  const booking = bookings.get(bookingId);
+  if (!booking || booking.price <= 0) fail(404, "NOT_FOUND", "Plata nu există.");
+  return booking;
+}
+
+/** Titularul plății, ca autor al intrărilor din istoric. */
+const payer = (b: MockBooking) => ({ id: b.user.id, name: b.user.name, role: b.user.role });
+
+/** GET /admin/payments/{paymentId} — plata, cu rambursările și istoricul din jurnal. */
+function paymentDetails(paymentId: string) {
+  const b = bookingForPayment(paymentId);
+  const createdAt = bookingCreatedAt(b);
+  const paidAt = paymentPaidAt(b);
+  const receipt = paidAt ? `CH-${b.code.replace(/\D/g, "").slice(-6)}` : null;
+  const amountText = `${b.price.toFixed(2).replace(".", ",")} lei · ${b.priceTier === "reduced" ? "preț redus" : "preț întreg"}`;
+  const history: { id: string; occurredAt: string; type: string; title: string; description: string | null; actor: object | null; reference: string }[] = [
+    { id: `${b.id}-p1`, occurredAt: createdAt, type: "booking_created", title: "Plată creată", description: amountText, actor: payer(b), reference: b.code },
+  ];
+  if (b.paymentFailure) {
+    const at1 = new Date(Date.parse(createdAt) + 60_000).toISOString();
+    history.push({ id: `${b.id}-p2`, occurredAt: at1, type: "payment_failed", title: "Plată refuzată", description: b.paymentFailure, actor: payer(b), reference: b.code });
+  }
+  if (paidAt) {
+    history.push({ id: `${b.id}-p3`, occurredAt: paidAt, type: "payment_succeeded", title: "Plată încasată", description: receipt, actor: payer(b), reference: b.code });
+  }
+  if (b.refund) {
+    const actor = b.refund.initiatedBy === "administrator" ? ADMIN_ACTOR : b.refund.initiatedBy === "user" ? payer(b) : null;
+    history.push({ id: `${b.id}-p4`, occurredAt: b.refund.createdAt, type: "payment_refunded", title: "Plată rambursată", description: b.refund.reason, actor, reference: b.code });
+  }
+  history.sort((x, y) => x.occurredAt.localeCompare(y.occurredAt));
+  return {
+    id: `pay-${b.id}`,
+    bookingId: b.id,
+    bookingCode: b.code,
+    facility: { id: b.facility.id, name: facilityName(b.facility.id) },
+    slot: { startTime: b.startTime, endTime: b.endTime },
+    user: b.user,
+    priceTier: b.priceTier,
+    amount: lei(b.price),
+    status: b.paymentStatus,
+    method: "card",
+    card: paidAt ? b.card : null,
+    failureCode: b.paymentFailure ? "card_declined" : null,
+    failureMessage: b.paymentFailure,
+    attempts: b.paymentAttempts,
+    expiresAt: b.paymentStatus === "pending" ? paymentExpiresAt() : null,
+    paidAt,
+    refundedAmount: b.refund ? lei(b.refund.amount) : null,
+    refunds: b.refund ? [refundJson(b, b.refund)] : [],
+    receiptNumber: receipt,
+    createdAt,
+    history,
+  };
+}
+
+/** POST /admin/payments/{paymentId}/refund — rambursare integrală, fără anularea rezervării. */
+function refundPayment(paymentId: string, raw: unknown) {
+  const b = bookingForPayment(paymentId);
+  if (!isObject(raw)) fail(400, "VALIDATION_ERROR", "Corpul cererii lipsește.");
+  const unknownField = Object.keys(raw).find((key) => key !== "reason");
+  if (unknownField) fail(400, "VALIDATION_ERROR", `Câmpul „${unknownField}” nu este permis.`);
+  const reason = textField(raw, "reason", 3, 300, "Motivul");
+  if (b.paymentStatus !== "succeeded") {
+    fail(409, "PAYMENT_NOT_REFUNDABLE", "Plata nu este încasată sau a fost deja rambursată.");
+  }
+  settlePayment(b, "administrator", reason);
+  // Răspunsul este `Payment` (fără istoric).
+  const { history, ...payment } = paymentDetails(paymentId);
+  void history;
+  return payment;
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
@@ -2538,6 +2725,13 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/reports/monthly" && method === "GET") return monthlyHistory();
   if (route === "/admin/reports/monthly/send-now" && method === "POST") return sendMonthlyNow(query);
   if (route === "/admin/users" && method === "GET") return listUsers(query);
+
+  // /admin/payments/{paymentId}[/refund]: id-ul trebuie să aibă forma permisă.
+  const paymentRoute = /^\/admin\/payments\/([A-Za-z0-9_-]{1,64})(\/refund)?$/.exec(route);
+  if (paymentRoute) {
+    if (!paymentRoute[2] && method === "GET") return paymentDetails(paymentRoute[1]);
+    if (paymentRoute[2] && method === "POST") return refundPayment(paymentRoute[1], body);
+  }
   if (route === "/admin/users/export" && method === "GET") return exportUsers(query);
 
   if (route === "/admin/audit-log" && method === "GET") return auditLog(query, facilityId);

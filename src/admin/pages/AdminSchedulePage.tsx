@@ -33,7 +33,7 @@ import {
   type ScheduleEntry,
   type ScheduleFacility,
 } from "../api";
-import { BOOKING_STATUS } from "../bookingText";
+import { BOOKING_STATUS, lei } from "../bookingText";
 import ActivityDetailsDialog from "../components/ActivityDetailsDialog";
 import BookingDetailsDialog from "../components/BookingDetailsDialog";
 import CancelBookingDialog from "../components/CancelBookingDialog";
@@ -411,6 +411,7 @@ export default function AdminSchedulePage() {
             setNotice(
               `Rezervarea ${booking.code} (${booking.userName ?? "fără nume"}) a fost anulată, iar persoana a fost notificată cu motivul.` +
                 (result.quotaRestored ? " Cota lunară i-a fost restituită." : "") +
+                (result.refund ? ` Plata de ${lei(result.refund.amount)} a fost rambursată integral.` : "") +
                 (result.waitlistNotified > 0 ? ` ${result.waitlistNotified} ${result.waitlistNotified === 1 ? "persoană de pe lista de așteptare a fost anunțată" : "persoane de pe lista de așteptare au fost anunțate"}.` : ""),
             );
             setReloadKey((k) => k + 1);
@@ -452,7 +453,7 @@ function incidentCodes(schedules: Map<string, AdminSchedule> | undefined): Map<s
 }
 
 /** Statusurile în care o rezervare mai poate fi anulată de administrator. */
-const CANCELLABLE: readonly AdminBooking["status"][] = ["confirmed", "in_verification", "awaiting_transfer"];
+const CANCELLABLE: readonly AdminBooking["status"][] = ["confirmed", "pending_payment", "in_verification", "awaiting_transfer"];
 
 const primary = "rounded-[7px] bg-primary px-3 py-2 text-xs font-semibold text-white hover:opacity-90";
 

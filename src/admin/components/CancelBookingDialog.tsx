@@ -4,12 +4,15 @@
 // Fluxul, conform Swagger (POST /admin/bookings/{bookingId}/cancel):
 //   - motivul e obligatoriu (3–300 de caractere) și ajunge la persoană în notificare;
 //   - serverul eliberează intervalul, restituie cota (la studenți) și scrie în jurnal;
+//   - plata încasată se rambursează integral automat (una în așteptare se anulează);
+//     fereastra arată dinainte suma care va fi rambursată;
 //   - 409 = rezervarea nu mai e activă (anulată între timp sau încheiată).
 // Cât rulează cererea, fereastra nu se poate închide (ca să nu pierdem răspunsul).
 
 import { useState } from "react";
 import { ApiError } from "../../api/client";
 import { CANCEL_REASON_MAX, CANCEL_REASON_MIN, cancelAdminBooking, type AdminBooking, type CancelResult } from "../api";
+import { lei } from "../bookingText";
 import { bucharestParts, formatDayMonthYear, formatTimeRange } from "../time";
 import AdminDialog from "./AdminDialog";
 
@@ -68,6 +71,18 @@ export default function CancelBookingDialog(props: {
           {booking.code}
         </p>
       </div>
+
+      {/* Ce se întâmplă cu plata la anulare (rambursare integrală, automat). */}
+      {booking.payment?.status === "succeeded" && (
+        <p className="rounded-lg bg-[#fdf3e3] px-4 py-3 text-[13px] text-[#7a4f0e]">
+          Plata de <strong>{lei(booking.payment.amount)}</strong> va fi rambursată integral, automat, pe cardul folosit.
+        </p>
+      )}
+      {booking.payment?.status === "pending" && (
+        <p className="rounded-lg bg-bg px-4 py-3 text-[13px] text-heading">
+          Plata de {lei(booking.payment.amount)} nu a fost încă făcută: se anulează, fără nicio rambursare.
+        </p>
+      )}
 
       <form
         noValidate

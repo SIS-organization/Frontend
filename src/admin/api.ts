@@ -14,6 +14,8 @@ export type BlockType = "course" | "event" | "maintenance" | "repair";
 export type BookingStatus =
   | "in_verification"
   | "confirmed"
+  /** Rezervare nouă cu plată: intervalul e ținut cât timp se așteaptă plata (15 minute). */
+  | "pending_payment"
   | "rejected"
   | "cancelled"
   | "awaiting_transfer"
@@ -78,7 +80,45 @@ export type AdminBooking = {
   cancelledBy: CancelledBy | null;
   cancelReason: string | null;
   cancelledAt: string | null;
+  /** Tariful fixat la creare (`null` la rezervările de dinainte de plăți). */
+  priceTier: PriceTier | null;
+  /** Prețul rezervării, în lei (`null` = fără preț). */
+  price: number | null;
+  /** Plata pe scurt (`null` dacă prețul e 0 lei sau rezervarea e de dinainte de plăți). */
+  payment: PaymentSummary | null;
 };
+
+/** Tariful unei rezervări: una dintre cele 4 ale lunii la preț redus sau preț întreg. */
+export type PriceTier = "reduced" | "full";
+const PRICE_TIERS: readonly PriceTier[] = ["reduced", "full"];
+
+/** Starea unei plăți (`PaymentStatus` din contract). */
+export type PaymentStatus = "pending" | "succeeded" | "failed" | "expired" | "cancelled" | "refunded";
+const PAYMENT_STATUSES: readonly PaymentStatus[] = ["pending", "succeeded", "failed", "expired", "cancelled", "refunded"];
+
+/** Plata, pe scurt, în interiorul unei rezervări (`PaymentSummary`). */
+export type PaymentSummary = {
+  id: string;
+  status: PaymentStatus;
+  amount: number;
+  paidAt: string | null;
+  refundedAmount: number | null;
+};
+
+/** O sumă `Money` ({ amount, currency: "RON" }) → lei, sau `null` dacă lipsește / e invalidă. */
+function moneyOrNull(value: unknown): number | null {
+  const amount = isObject(value) ? value.amount : null;
+  return typeof amount === "number" && Number.isFinite(amount) && amount >= 0 && amount <= 1_000_000 ? amount : null;
+}
+
+function parsePaymentSummary(raw: unknown): PaymentSummary | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const status = oneOf(raw.status, PAYMENT_STATUSES);
+  const amount = moneyOrNull(raw.amount);
+  if (!id || !status || amount === null) return null;
+  return { id, status, amount, paidAt: dateTime(raw.paidAt), refundedAmount: moneyOrNull(raw.refundedAmount) };
+}
 
 export type FacilityKind = {
   id: string;
@@ -101,6 +141,7 @@ const BLOCK_TYPES: readonly BlockType[] = ["course", "event", "maintenance", "re
 const BOOKING_STATUSES: readonly BookingStatus[] = [
   "in_verification",
   "confirmed",
+  "pending_payment",
   "rejected",
   "cancelled",
   "awaiting_transfer",
@@ -230,6 +271,9 @@ function parseBooking(raw: unknown): AdminBooking | null {
     cancelledBy: oneOf(raw.cancelledBy, CANCELLED_BY),
     cancelReason: text(raw.cancelReason),
     cancelledAt: dateTime(raw.cancelledAt),
+    priceTier: oneOf(raw.priceTier, PRICE_TIERS),
+    price: moneyOrNull(raw.price),
+    payment: parsePaymentSummary(raw.payment),
   };
 }
 
@@ -820,6 +864,8 @@ export type CancelResult = {
   quotaRestored: boolean;
   /** Câte persoane de pe lista de așteptare au fost anunțate că s-a eliberat locul. */
   waitlistNotified: number;
+  /** Rambursarea integrală a plății, dacă rezervarea fusese plătită. */
+  refund: Refund | null;
 };
 
 /**
@@ -835,7 +881,11 @@ export async function cancelAdminBooking(id: string, reason: string): Promise<Ca
   }
   const raw = await apiRequest<unknown>(`/admin/bookings/${idPath(id)}/cancel`, "POST", { reason: trimmed });
   if (!isObject(raw)) throw new Error("Răspuns invalid la anularea rezervării.");
-  return { quotaRestored: raw.quotaRestored === true, waitlistNotified: count(raw.waitlistNotified) };
+  return {
+    quotaRestored: raw.quotaRestored === true,
+    waitlistNotified: count(raw.waitlistNotified),
+    refund: parseRefund(raw.refund),
+  };
 }
 
 // ===========================================================================
@@ -2154,4 +2204,143 @@ export async function getOccupancyReport(params: ReportQuery, signal?: AbortSign
       .map(parseFacilityOccupancy)
       .filter((f): f is FacilityOccupancy => f !== null),
   };
+}
+
+// ===========================================================================
+// Plățile — GET /admin/payments/{paymentId} și POST /admin/payments/{paymentId}/refund
+// (fereastra „Plata” din Rezervări). Plățile conțin date personale: serverul le
+// trimite cu `Cache-Control: no-store`, iar noi nu le păstrăm nicăieri.
+// ===========================================================================
+
+/** Cine a pornit o rambursare (aceleași valori ca la anulare). */
+export type RefundStatus = "pending" | "succeeded" | "failed";
+const REFUND_STATUSES: readonly RefundStatus[] = ["pending", "succeeded", "failed"];
+
+export type Refund = {
+  id: string;
+  amount: number;
+  initiatedBy: CancelledBy | null;
+  reason: string | null;
+  status: RefundStatus;
+  createdAt: string | null;
+  completedAt: string | null;
+};
+
+/** Plata văzută de administrator, cu rambursările și istoricul din jurnal. */
+export type PaymentDetails = {
+  id: string;
+  bookingId: string | null;
+  bookingCode: string | null;
+  facilityName: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  userName: string | null;
+  userRole: string | null;
+  priceTier: PriceTier | null;
+  amount: number;
+  status: PaymentStatus;
+  /** Doar marca și ultimele 4 cifre ale cardului (numărul complet nu ajunge la server). */
+  card: { brand: string | null; last4: string | null } | null;
+  failureMessage: string | null;
+  attempts: number;
+  expiresAt: string | null;
+  paidAt: string | null;
+  refundedAmount: number | null;
+  refunds: Refund[];
+  receiptNumber: string | null;
+  createdAt: string | null;
+  history: AuditEntry[];
+};
+
+function parseRefund(raw: unknown): Refund | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const amount = moneyOrNull(raw.amount);
+  const status = oneOf(raw.status, REFUND_STATUSES);
+  if (!id || amount === null || !status) return null;
+  return {
+    id,
+    amount,
+    initiatedBy: oneOf(raw.initiatedBy, CANCELLED_BY),
+    reason: text(raw.reason),
+    status,
+    createdAt: dateTime(raw.createdAt),
+    completedAt: dateTime(raw.completedAt),
+  };
+}
+
+function parsePaymentDetails(raw: unknown): PaymentDetails | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const status = oneOf(raw.status, PAYMENT_STATUSES);
+  const amount = moneyOrNull(raw.amount);
+  if (!id || !status || amount === null) return null;
+  const facility = isObject(raw.facility) ? raw.facility : {};
+  const slot = isObject(raw.slot) ? raw.slot : {};
+  const user = isObject(raw.user) ? raw.user : {};
+  const card = isObject(raw.card) ? raw.card : null;
+  const startTime = dateTime(slot.startTime);
+  const endTime = dateTime(slot.endTime);
+  const interval = validInterval(startTime, endTime);
+  return {
+    id,
+    bookingId: identifier(raw.bookingId),
+    bookingCode: text(raw.bookingCode),
+    facilityName: text(facility.name),
+    startTime: interval ? startTime : null,
+    endTime: interval ? endTime : null,
+    userName: text(user.name),
+    userRole: text(user.role),
+    priceTier: oneOf(raw.priceTier, PRICE_TIERS),
+    amount,
+    status,
+    card: card
+      ? {
+          brand: text(card.brand),
+          // Doar 4 cifre; orice altceva este ignorat.
+          last4: typeof card.last4 === "string" && /^\d{4}$/.test(card.last4) ? card.last4 : null,
+        }
+      : null,
+    failureMessage: text(raw.failureMessage),
+    attempts: count(raw.attempts),
+    expiresAt: dateTime(raw.expiresAt),
+    paidAt: dateTime(raw.paidAt),
+    refundedAmount: moneyOrNull(raw.refundedAmount),
+    refunds: list(raw.refunds)
+      .slice(0, 20)
+      .map(parseRefund)
+      .filter((r): r is Refund => r !== null),
+    receiptNumber: text(raw.receiptNumber),
+    createdAt: dateTime(raw.createdAt),
+    history: list(raw.history)
+      .slice(0, 50)
+      .map(parseAuditEntry)
+      .filter((e): e is AuditEntry => e !== null),
+  };
+}
+
+/** GET /admin/payments/{paymentId} — plata cu titularul, rezervarea, rambursările și istoricul. */
+export async function getAdminPayment(id: string, signal?: AbortSignal): Promise<PaymentDetails> {
+  const payment = parsePaymentDetails(
+    await apiRequest<unknown>(`/admin/payments/${idPath(id)}`, "GET", undefined, {}, { signal }),
+  );
+  if (!payment) throw new Error("Răspuns invalid pentru plată.");
+  return payment;
+}
+
+/** Limitele motivului rambursării (3–300 de caractere, ca la anulare). */
+export const REFUND_REASON_MIN = 3;
+export const REFUND_REASON_MAX = 300;
+
+/**
+ * POST /admin/payments/{paymentId}/refund — rambursare integrală a unei plăți încasate,
+ * fără anularea rezervării. Motivul e obligatoriu și ajunge în jurnal; titularul e anunțat.
+ * 409 `PAYMENT_NOT_REFUNDABLE` dacă plata nu e încasată sau a fost deja rambursată.
+ */
+export async function refundAdminPayment(id: string, reason: string): Promise<void> {
+  const trimmed = reason.trim();
+  if (trimmed.length < REFUND_REASON_MIN || trimmed.length > REFUND_REASON_MAX) {
+    throw new Error(`Motivul trebuie să aibă între ${REFUND_REASON_MIN} și ${REFUND_REASON_MAX} de caractere.`);
+  }
+  await apiRequest<unknown>(`/admin/payments/${idPath(id)}/refund`, "POST", { reason: trimmed });
 }
