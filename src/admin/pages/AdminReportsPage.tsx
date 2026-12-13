@@ -4,7 +4,8 @@
 //   GET /admin/reports/summary  → indicatorii, distribuția pe facilități, mentenanța
 //   GET /admin/reports/export   → același raport ca fișier PDF, CSV sau XLSX
 //   GET /facilities             → lista pentru filtrul „Toate facilitățile”
-// Dedesubt, „Raportul lunar pe e-mail” (MonthlyReportSection): istoricul trimiterilor
+// Dedesubt, „Gradul de ocupare” (OccupancySection, GET /admin/reports/occupancy, aceleași
+// filtre) și „Raportul lunar pe e-mail” (MonthlyReportSection): istoricul trimiterilor
 // automate și „Trimite-mi acum” (GET /admin/reports/monthly, POST .../send-now).
 // Raportul conține doar numere agregate, fără informații personale.
 //
@@ -26,6 +27,7 @@ import {
 } from "../api";
 import { Card, Select, primaryButton, secondaryButton } from "../components/ActivityForm";
 import MonthlyReportSection from "../components/MonthlyReportSection";
+import OccupancySection from "../components/OccupancySection";
 import { saveFile } from "../download";
 import { shiftDate, todayInBucharest } from "../time";
 
@@ -311,6 +313,9 @@ export default function AdminReportsPage() {
           </section>
         )}
       </div>
+
+      {/* Gradul de ocupare pentru aceleași filtre aplicate (luna și facilitatea). */}
+      <OccupancySection {...monthRange(month)} facilityId={facilityId} periodLabel={periodLabel(month)} onUnauthorized={logout} />
 
       {/* Raportul lunar trimis automat pe e-mail (nu depinde de filtrele de mai sus). */}
       <MonthlyReportSection onUnauthorized={logout} />

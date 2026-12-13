@@ -2022,3 +2022,136 @@ export async function sendMonthlyReportNow(month: string): Promise<MonthlyReport
     delivered: raw.delivered === true,
   };
 }
+
+// ===========================================================================
+// Gradul de ocupare — GET /admin/reports/occupancy (KAN-112). Unitatea este
+// „ora-loc”: o oră din program pentru un loc (bazinul cu 4 culoare are 4 ore-loc
+// în fiecare oră). Ocuparea = ore-loc rezervate / ore-loc disponibile (în %);
+// orele blocate de activități USV sau mentenanță nu sunt disponibile.
+// ===========================================================================
+
+/** Cea mai lungă perioadă acceptată de server (zile). */
+export const OCCUPANCY_MAX_DAYS = 92;
+
+export type OccupancyTotals = {
+  places: number;
+  blocked: number;
+  available: number;
+  booked: number;
+  free: number;
+  /** Procente (0–100); `null` dacă nu există ore disponibile. */
+  rate: number | null;
+};
+
+/** O celulă din harta „zi a săptămânii × oră” (1 = luni … 7 = duminică). */
+export type OccupancyCell = OccupancyTotals & { weekday: number; label: string; hour: string };
+
+export type FacilityOccupancy = {
+  facilityId: string;
+  name: string;
+  capacity: number;
+  openingTime: string;
+  closingTime: string;
+  totals: OccupancyTotals;
+  byWeekday: (OccupancyTotals & { weekday: number; label: string })[];
+  byHour: (OccupancyTotals & { hour: string })[];
+  heatmap: OccupancyCell[];
+  busiest: OccupancyCell[];
+  quietest: OccupancyCell[];
+};
+
+export type OccupancyReport = {
+  from: string;
+  to: string;
+  overall: OccupancyTotals;
+  facilities: FacilityOccupancy[];
+};
+
+const WEEKDAY_LABELS = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"];
+const HOUR_PATTERN = /^([01]\d|2[0-3]):00$/;
+/** Câte celule acceptăm într-o hartă (7 zile × 24 de ore). */
+const MAX_CELLS = 7 * 24;
+
+function occupancyTotals(raw: unknown): OccupancyTotals {
+  const o = isObject(raw) ? raw : {};
+  const rate = typeof o.rate === "number" && Number.isFinite(o.rate) ? Math.min(100, Math.max(0, o.rate)) : null;
+  return {
+    places: count(o.places),
+    blocked: count(o.blocked),
+    available: count(o.available),
+    booked: count(o.booked),
+    free: count(o.free),
+    rate,
+  };
+}
+
+/** Ziua săptămânii (1–7) și eticheta ei; eticheta o alegem noi, după număr. */
+function weekdayOf(raw: Json): { weekday: number; label: string } | null {
+  const weekday = typeof raw.weekday === "number" && Number.isInteger(raw.weekday) ? raw.weekday : 0;
+  return weekday >= 1 && weekday <= 7 ? { weekday, label: WEEKDAY_LABELS[weekday - 1] } : null;
+}
+
+function occupancyCell(raw: unknown): OccupancyCell | null {
+  if (!isObject(raw)) return null;
+  const day = weekdayOf(raw);
+  const hour = typeof raw.hour === "string" && HOUR_PATTERN.test(raw.hour) ? raw.hour : null;
+  return day && hour ? { ...occupancyTotals(raw), ...day, hour } : null;
+}
+
+function cells(value: unknown, max = MAX_CELLS): OccupancyCell[] {
+  return list(value)
+    .slice(0, max)
+    .map(occupancyCell)
+    .filter((c): c is OccupancyCell => c !== null);
+}
+
+function parseFacilityOccupancy(raw: unknown): FacilityOccupancy | null {
+  if (!isObject(raw)) return null;
+  const facilityId = identifier(raw.facilityId);
+  const name = text(raw.name);
+  const opening = wholeHour(raw.openingTime);
+  const closing = wholeHour(raw.closingTime);
+  if (!facilityId || !name || opening === null || closing === null) return null;
+  return {
+    facilityId,
+    name,
+    capacity: Math.max(1, count(raw.capacity)),
+    openingTime: raw.openingTime as string,
+    closingTime: raw.closingTime as string,
+    totals: occupancyTotals(raw.totals),
+    byWeekday: list(raw.byWeekday)
+      .slice(0, 7)
+      .flatMap((item) => {
+        const day = isObject(item) ? weekdayOf(item) : null;
+        return day ? [{ ...occupancyTotals(item), ...day }] : [];
+      }),
+    byHour: list(raw.byHour)
+      .slice(0, 24)
+      .flatMap((item) =>
+        isObject(item) && typeof item.hour === "string" && HOUR_PATTERN.test(item.hour)
+          ? [{ ...occupancyTotals(item), hour: item.hour }]
+          : [],
+      ),
+    heatmap: cells(raw.heatmap),
+    busiest: cells(raw.busiest, 10),
+    quietest: cells(raw.quietest, 10),
+  };
+}
+
+/**
+ * GET /admin/reports/occupancy?from=&to=[&facilityId=] — ocuparea pe facilități,
+ * zile ale săptămânii, ore și harta „zi × oră”. Cel mult 92 de zile.
+ */
+export async function getOccupancyReport(params: ReportQuery, signal?: AbortSignal): Promise<OccupancyReport> {
+  const raw = await apiRequest<unknown>(`/admin/reports/occupancy?${reportParams(params).toString()}`, "GET", undefined, {}, { signal });
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru gradul de ocupare.");
+  return {
+    from: isValidIsoDate(raw.dateFrom) ? raw.dateFrom : params.from,
+    to: isValidIsoDate(raw.dateTo) ? raw.dateTo : params.to,
+    overall: occupancyTotals(raw.overall),
+    facilities: list(raw.facilities)
+      .slice(0, MAX_ITEMS)
+      .map(parseFacilityOccupancy)
+      .filter((f): f is FacilityOccupancy => f !== null),
+  };
+}

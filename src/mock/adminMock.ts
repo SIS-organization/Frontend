@@ -12,6 +12,7 @@
 //   GET /admin/incidents, POST /admin/incidents/preview, POST /admin/incidents
 //   GET /admin/incidents/{id}, GET /admin/incidents/{id}/log, POST /admin/incidents/{id}/reopen
 //   GET /admin/reports/summary, GET /admin/reports/export (CSV)
+//   GET /admin/reports/occupancy (gradul de ocupare pe facilități, zile și ore)
 //   GET /admin/reports/monthly, POST /admin/reports/monthly/send-now (raportul lunar pe e-mail)
 //   GET /admin/audit-log/export (CSV), GET /admin/notification-deliveries[/{id}], POST .../{id}/retry
 //   POST /admin/facilities, PUT / DELETE /admin/facilities/{facilityId} (lista: GET /facilities, în apiMock)
@@ -2392,6 +2393,119 @@ function sendMonthlyNow(query: URLSearchParams) {
   return { month, sentTo: "admin@usv.ro", delivered: false };
 }
 
+// ---------------------------------------------------------------------------
+// Gradul de ocupare (KAN-112): GET /admin/reports/occupancy?from=&to=[&facilityId=]
+// Aceleași calcule ca `app/services/occupancy_service.py`: ore-loc din program,
+// blocate (activități USV, mentenanță), rezervate (confirmate / finalizate).
+// ---------------------------------------------------------------------------
+
+const OCCUPANCY_MAX_DAYS = 92;
+const OCCUPANCY_WEEKDAYS = ["Luni", "Marți", "Miercuri", "Joi", "Vineri", "Sâmbătă", "Duminică"];
+const OCCUPANCY_RANKED = 3;
+
+type OccCounter = { places: number; blocked: number; booked: number };
+const occCounter = (): OccCounter => ({ places: 0, blocked: 0, booked: 0 });
+
+/** Totalurile unui contor, ca `Counter.totals()` din backend. */
+function occTotals(c: OccCounter) {
+  const available = c.places - c.blocked;
+  return {
+    places: c.places,
+    blocked: c.blocked,
+    available,
+    booked: c.booked,
+    free: available - c.booked,
+    rate: available ? Math.round((c.booked * 1000) / available) / 10 : null,
+  };
+}
+
+function occAdd(target: OccCounter, places: number, blocked: number, booked: number) {
+  target.places += places;
+  target.blocked += blocked;
+  target.booked += booked;
+}
+
+/** Ziua săptămânii în stil ISO: 1 = luni … 7 = duminică. */
+const isoWeekday = (date: string) => weekdayOf(date) || 7;
+
+function occupancyReport(query: URLSearchParams, facilityId: string | null) {
+  const from = query.get("from");
+  const to = query.get("to");
+  if (!validDate(from) || !validDate(to)) fail(400, "VALIDATION_ERROR", "Parametrii from și to trebuie să fie date YYYY-MM-DD.");
+  if (to < from) fail(400, "VALIDATION_ERROR", "Data `to` nu poate fi înaintea datei `from`.");
+  const days: string[] = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    days.push(d);
+    if (days.length > OCCUPANCY_MAX_DAYS) fail(400, "VALIDATION_ERROR", `Perioada poate avea cel mult ${OCCUPANCY_MAX_DAYS} de zile.`);
+  }
+
+  const overall = occCounter();
+  const result = allFacilities()
+    .filter((f) => !facilityId || f.id === facilityId)
+    .map((facility) => {
+      const opening = Number(facility.openingTime.slice(0, 2));
+      const closing = Number(facility.closingTime.slice(0, 2));
+      const capacity = facility.capacity;
+      const total = occCounter();
+      const byDay = new Map<string, OccCounter>();
+      const byWeekday = new Map<number, OccCounter>();
+      const byHour = new Map<number, OccCounter>();
+      const heatmap = new Map<string, OccCounter>();
+
+      for (const date of days) {
+        const blockedHours = new Set<number>();
+        for (const e of entriesFor(date)) {
+          if (e.facilityId !== facility.id) continue;
+          for (let h = e.from; h < e.to; h += 1) blockedHours.add(h);
+        }
+        const bookedAt = new Map<number, number>();
+        for (const b of bookingsOn(date)) {
+          if (b.facility.id !== facility.id || (b.status !== "confirmed" && b.status !== "completed")) continue;
+          const hour = hourOf(b.startTime);
+          bookedAt.set(hour, (bookedAt.get(hour) ?? 0) + 1);
+        }
+        const weekday = isoWeekday(date);
+        const dayCounter = occCounter();
+        byDay.set(date, dayCounter);
+        for (let hour = opening; hour < closing; hour += 1) {
+          const values: [number, number, number] = blockedHours.has(hour)
+            ? [capacity, capacity, 0]
+            : [capacity, 0, Math.min(capacity, bookedAt.get(hour) ?? 0)];
+          if (!byWeekday.has(weekday)) byWeekday.set(weekday, occCounter());
+          if (!byHour.has(hour)) byHour.set(hour, occCounter());
+          const key = `${weekday}|${hour}`;
+          if (!heatmap.has(key)) heatmap.set(key, occCounter());
+          for (const c of [total, dayCounter, byWeekday.get(weekday)!, byHour.get(hour)!, heatmap.get(key)!]) occAdd(c, ...values);
+        }
+      }
+      occAdd(overall, total.places, total.blocked, total.booked);
+
+      const clock = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
+      // Celulele hărții, în ordinea zilelor și a orelor.
+      const cells = [...heatmap.entries()]
+        .map(([key, c]) => ({ key: key.split("|").map(Number), c }))
+        .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1])
+        .map(({ key: [weekday, hour], c }) => ({ weekday, label: OCCUPANCY_WEEKDAYS[weekday - 1], hour: clock(hour), ...occTotals(c) }));
+      const ranked = cells.filter((c) => c.available > 0);
+      return {
+        facilityId: facility.id,
+        name: facility.name,
+        capacity,
+        openingTime: facility.openingTime,
+        closingTime: facility.closingTime,
+        totals: occTotals(total),
+        days: [...byDay.entries()].map(([date, c]) => ({ date, weekday: isoWeekday(date), ...occTotals(c) })),
+        byWeekday: [...byWeekday.entries()].sort((a, b) => a[0] - b[0]).map(([w, c]) => ({ weekday: w, label: OCCUPANCY_WEEKDAYS[w - 1], ...occTotals(c) })),
+        byHour: [...byHour.entries()].sort((a, b) => a[0] - b[0]).map(([h, c]) => ({ hour: clock(h), ...occTotals(c) })),
+        heatmap: cells,
+        // La egalitate rămâne ordinea din hartă (sortarea e stabilă), ca în backend.
+        busiest: [...ranked].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0)).slice(0, OCCUPANCY_RANKED),
+        quietest: [...ranked].sort((a, b) => (a.rate ?? 0) - (b.rate ?? 0)).slice(0, OCCUPANCY_RANKED),
+      };
+    });
+  return { dateFrom: from, dateTo: to, overall: occTotals(overall), facilities: result };
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
@@ -2420,6 +2534,7 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/waitlist" && method === "GET") return listWaitlist(query, facilityId);
   if (route === "/admin/reports/summary" && method === "GET") return reportSummary(query, facilityId);
   if (route === "/admin/reports/export" && method === "GET") return exportReport(query, facilityId);
+  if (route === "/admin/reports/occupancy" && method === "GET") return occupancyReport(query, facilityId);
   if (route === "/admin/reports/monthly" && method === "GET") return monthlyHistory();
   if (route === "/admin/reports/monthly/send-now" && method === "POST") return sendMonthlyNow(query);
   if (route === "/admin/users" && method === "GET") return listUsers(query);
