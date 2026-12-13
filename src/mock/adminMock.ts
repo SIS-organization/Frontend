@@ -2,6 +2,7 @@
 //   GET  /admin/schedule, GET /admin/bookings, GET /admin/bookings/{bookingId}
 //   POST /admin/bookings/{bookingId}/cancel (rambursează integral plata încasată)
 //   GET /admin/payments/{paymentId}, POST /admin/payments/{paymentId}/refund
+//   GET /admin/facility-reports[/{id}], PATCH /admin/facility-reports/{id}, GET /facility-reports/{id}/photo
 //   GET  /admin/waitlist, GET /admin/bookings/export (CSV)
 //   GET  /admin/users, GET /admin/users/export (CSV)
 //   GET  /admin/users/{userId}, GET /admin/users/{userId}/bookings
@@ -2693,6 +2694,170 @@ function refundPayment(paymentId: string, raw: unknown) {
   return payment;
 }
 
+// ---------------------------------------------------------------------------
+// Sesizările utilizatorilor (KAN-109): GET /admin/facility-reports[/{id}],
+// PATCH /admin/facility-reports/{id} și fotografia GET /facility-reports/{id}/photo.
+// Aceleași stări, tranziții și coduri de eroare ca `app/services/facility_report_service.py`.
+// ---------------------------------------------------------------------------
+
+type ReportState = "new" | "in_progress" | "resolved";
+const REPORT_TRANSITIONS: Record<ReportState, ReportState[]> = {
+  new: ["in_progress", "resolved"],
+  in_progress: ["resolved"],
+  resolved: ["in_progress"],
+};
+const REPORT_LABEL: Record<ReportState, string> = { new: "Nouă", in_progress: "În lucru", resolved: "Rezolvată" };
+
+type MockReport = {
+  id: string;
+  number: number;
+  facilityId: string;
+  bookingId: string | null;
+  description: string;
+  status: ReportState;
+  hasPhoto: boolean;
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+  reporterId: string;
+};
+
+/** Fotografia de test (PNG mic, desenat pentru mock): o bancă ruptă și o baltă pe gresie. */
+const REPORT_PHOTO_BASE64 = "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";
+
+const reports = new Map<string, MockReport>();
+
+/** Sesizările inițiale, cu date din ultimele zile (create la prima cerere). */
+function seedReports() {
+  if (reports.size > 0) return;
+  const now = Date.now();
+  const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+  const rows: [number, string, string, ReportState, boolean, string | null, number, string][] = [
+    [12, FITNESS, "Banda de alergare din colțul sălii se oprește singură după câteva minute de folosire.", "new", false, null, 3, "u-1"],
+    [11, BAZIN, "Pe culoarul 2 lipsește o plută de delimitare, iar apa e mai rece decât de obicei.", "new", false, null, 9, "u-6"],
+    [10, SALA, "Banca de lângă vestiare are o scândură ruptă și există o baltă de apă pe gresie, se poate aluneca ușor.", "new", true, null, 20, "u-4"],
+    [9, TEREN, "Unul dintre reflectoarele nocturne nu se aprinde; jumătate de teren rămâne în întuneric după ora 19.", "in_progress", true, "Am anunțat echipa tehnică; reflectorul va fi înlocuit până vineri.", 46, "u-5"],
+    [8, FITNESS, "Dușul din vestiarul de băieți curge doar cu apă rece.", "in_progress", false, "Instalatorul verifică boilerul mâine dimineață.", 70, "u-3"],
+    [7, BAZIN, "Ușa de la dulapul 14 din vestiar nu se mai închide.", "resolved", false, "Am schimbat încuietoarea. Mulțumim pentru semnalare!", 120, "u-8"],
+    [6, SALA, "Coșul de baschet din partea de est are plasa ruptă.", "resolved", false, "Plasa a fost înlocuită.", 160, "u-2"],
+  ];
+  for (const [number, facilityId, description, status, hasPhoto, adminNote, hoursAgo, reporterId] of rows) {
+    const createdAt = ago(hoursAgo);
+    const updatedAt = status === "new" ? createdAt : ago(Math.max(1, hoursAgo - 4));
+    reports.set(`rep-${number}`, {
+      id: `rep-${number}`,
+      number,
+      facilityId,
+      bookingId: null,
+      description,
+      status,
+      hasPhoto,
+      adminNote,
+      createdAt,
+      updatedAt,
+      resolvedAt: status === "resolved" ? updatedAt : null,
+      reporterId,
+    });
+  }
+}
+
+/** Sesizarea în forma din API (`AdminFacilityReport`). */
+function reportJson(r: MockReport) {
+  const user = USERS.find((u) => u.id === r.reporterId);
+  return {
+    id: r.id,
+    code: `SES-${r.number}`,
+    facilityId: r.facilityId,
+    facilityName: facilityName(r.facilityId),
+    bookingId: r.bookingId,
+    description: r.description,
+    status: r.status,
+    hasPhoto: r.hasPhoto,
+    adminNote: r.adminNote,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    resolvedAt: r.resolvedAt,
+    reporter: user ? { id: user.id, name: user.name, email: user.email, role: user.role } : null,
+    resolvedBy: r.status === "resolved" ? "4" : null,
+  };
+}
+
+function findReport(id: string): MockReport {
+  seedReports();
+  const report = reports.get(id);
+  if (!report) fail(404, "NOT_FOUND", `Sesizarea ${id} nu există.`);
+  return report;
+}
+
+/** GET /admin/facility-reports — cele mai noi primele, cu totalurile pe stări (aceleași filtre, fără stare). */
+function listReports(query: URLSearchParams, facilityId: string | null) {
+  seedReports();
+  const status = query.get("status");
+  if (status !== null && !(status in REPORT_TRANSITIONS)) fail(400, "VALIDATION_ERROR", "Stare necunoscută.");
+  const page = Number(query.get("page") ?? 1);
+  const pageSize = Number(query.get("pageSize") ?? 20);
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    fail(400, "VALIDATION_ERROR", "Paginare invalidă.");
+  }
+  const byFacility = [...reports.values()]
+    .filter((r) => !facilityId || r.facilityId === facilityId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const items = byFacility.filter((r) => !status || r.status === status);
+  const totals = { new: 0, in_progress: 0, resolved: 0 };
+  for (const r of byFacility) totals[r.status] += 1;
+  const start = (page - 1) * pageSize;
+  return {
+    items: items.slice(start, start + pageSize).map(reportJson),
+    totals,
+    page,
+    pageSize,
+    totalItems: items.length,
+    totalPages: Math.ceil(items.length / pageSize),
+  };
+}
+
+/** PATCH /admin/facility-reports/{id} — starea și / sau răspunsul (cel puțin unul). */
+function updateReport(id: string, raw: unknown) {
+  const report = findReport(id);
+  if (!isObject(raw)) fail(400, "VALIDATION_ERROR", "Corpul cererii lipsește.");
+  const unknownField = Object.keys(raw).find((key) => key !== "status" && key !== "adminNote");
+  if (unknownField) fail(400, "VALIDATION_ERROR", `Câmpul „${unknownField}” nu este permis.`);
+  const status = raw.status ?? null;
+  if (status !== null && (typeof status !== "string" || !(status in REPORT_TRANSITIONS))) {
+    fail(400, "VALIDATION_ERROR", "Stare necunoscută.");
+  }
+  const note = raw.adminNote ?? null;
+  if (note !== null && (typeof note !== "string" || note.trim().length > 500)) {
+    fail(400, "VALIDATION_ERROR", "Răspunsul are cel mult 500 de caractere.");
+  }
+  if (status === null && note === null) fail(400, "VALIDATION_ERROR", "Trimite `status` și / sau `adminNote`.");
+  const previous = report.status;
+  const next = (status ?? previous) as ReportState;
+  if (next !== previous && !REPORT_TRANSITIONS[previous].includes(next)) {
+    fail(409, "INVALID_STATUS_TRANSITION", `O sesizare „${REPORT_LABEL[previous]}” nu poate deveni „${REPORT_LABEL[next]}”.`);
+  }
+  if (next === previous && note === null) fail(409, "REPORT_STATUS_UNCHANGED", `Sesizarea este deja „${REPORT_LABEL[previous]}”.`);
+  const now = new Date().toISOString();
+  if (note !== null) report.adminNote = (note as string).trim() || null;
+  if (next !== previous) {
+    report.status = next;
+    report.resolvedAt = next === "resolved" ? now : null;
+  }
+  report.updatedAt = now;
+  return reportJson(report);
+}
+
+/** GET /facility-reports/{id}/photo — fotografia (octeții imaginii PNG de test). */
+function reportPhoto(id: string) {
+  const report = findReport(id);
+  if (!report.hasPhoto) fail(404, "PHOTO_NOT_FOUND", "Sesizarea nu are fotografie.");
+  const binary = atob(REPORT_PHOTO_BASE64);
+  const content = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) content[i] = binary.charCodeAt(i);
+  return { content, type: "image/png", filename: `sesizare-${report.number}.png` };
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
@@ -2725,6 +2890,14 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/reports/monthly" && method === "GET") return monthlyHistory();
   if (route === "/admin/reports/monthly/send-now" && method === "POST") return sendMonthlyNow(query);
   if (route === "/admin/users" && method === "GET") return listUsers(query);
+
+  // Sesizările: lista, una anume (GET / PATCH) și fotografia (ruta e comună cu autorul).
+  if (route === "/admin/facility-reports" && method === "GET") return listReports(query, facilityId);
+  const reportRoute = /^\/admin\/facility-reports\/([A-Za-z0-9_-]{1,64})$/.exec(route);
+  if (reportRoute && method === "GET") return reportJson(findReport(reportRoute[1]));
+  if (reportRoute && method === "PATCH") return updateReport(reportRoute[1], body);
+  const photoRoute = /^\/facility-reports\/([A-Za-z0-9_-]{1,64})\/photo$/.exec(route);
+  if (photoRoute && method === "GET") return reportPhoto(photoRoute[1]);
 
   // /admin/payments/{paymentId}[/refund]: id-ul trebuie să aibă forma permisă.
   const paymentRoute = /^\/admin\/payments\/([A-Za-z0-9_-]{1,64})(\/refund)?$/.exec(route);

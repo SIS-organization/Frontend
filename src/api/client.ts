@@ -153,10 +153,16 @@ export async function apiDownload(path: string, options: RequestOptions = {}): P
     await delay();
     const adminMock = await import("../mock/adminMock");
     const file: unknown = adminMock.adminMockHandler(path, "GET", token, undefined);
-    if (!file || typeof file !== "object" || !("content" in file) || typeof file.content !== "string") {
+    // Conținutul e text (exporturile CSV) sau octeți (ex. fotografia unei sesizări).
+    if (
+      !file ||
+      typeof file !== "object" ||
+      !("content" in file) ||
+      (typeof file.content !== "string" && !(file.content instanceof Uint8Array))
+    ) {
       throw new ApiError("Răspuns invalid pentru export.", 500);
     }
-    const typed = file as { content: string; filename?: string; type?: string };
+    const typed = file as { content: string | Uint8Array<ArrayBuffer>; filename?: string; type?: string };
     return { blob: new Blob([typed.content], { type: typed.type ?? "text/csv" }), filename: typed.filename ?? null };
   }
 

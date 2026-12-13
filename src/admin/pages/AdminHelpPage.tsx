@@ -30,6 +30,11 @@ const WHERE: { title: string; path: string; description: string }[] = [
     path: "facilitati",
     description: "Adaugă facilități, schimbă programul, capacitatea, prețurile și dotările sau dezactivează o facilitate.",
   },
+  {
+    title: "Sesizări",
+    path: "sesizari",
+    description: "Preia problemele semnalate de utilizatori, răspunde autorului și marchează-le rezolvate.",
+  },
   { title: "Rezervări", path: "rezervari", description: "Consultă programările viitoare, istoricul, anulările și lista de așteptare." },
   { title: "Utilizatori", path: "utilizatori", description: "Verifică identitatea, eligibilitatea și rezervările asociate." },
   {

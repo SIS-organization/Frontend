@@ -6,6 +6,7 @@ import AdminActivityNewPage from "./pages/AdminActivityNewPage";
 import AdminBlockFacilityPage from "./pages/AdminBlockFacilityPage";
 import AdminBookingsPage from "./pages/AdminBookingsPage";
 import AdminFacilitiesPage from "./pages/AdminFacilitiesPage";
+import AdminFacilityReportsPage from "./pages/AdminFacilityReportsPage";
 import AdminHelpPage from "./pages/AdminHelpPage";
 import AdminIncidentPage from "./pages/AdminIncidentPage";
 import AdminJournalPage from "./pages/AdminJournalPage";
@@ -29,6 +30,8 @@ import AdminUsersPage from "./pages/AdminUsersPage";
 //   /admin/orar/incidente/:id      → „Deblocare anticipată” (detalii, istoric, redeschidere)
 // Secțiunea „Facilități”:
 //   /admin/facilitati              → lista facilităților (adaugă, editează, dezactivează)
+// Secțiunea „Sesizări”:
+//   /admin/sesizari                → sesizările utilizatorilor (file pe stări, răspuns, schimbarea stării)
 // Secțiunea „Rezervări”:
 //   /admin/rezervari               → lista rezervărilor (file, căutare, filtre)
 // Secțiunea „Utilizatori”:
@@ -52,6 +55,7 @@ export default function AdminApp() {
         <Route path="orar/blocare" element={<AdminBlockFacilityPage />} />
         <Route path="orar/incidente/:incidentId" element={<AdminIncidentPage />} />
         <Route path="facilitati" element={<AdminFacilitiesPage />} />
+        <Route path="sesizari" element={<AdminFacilityReportsPage />} />
         <Route path="rezervari" element={<AdminBookingsPage />} />
         <Route path="utilizatori" element={<AdminUsersPage />} />
         <Route path="utilizatori/:userId" element={<AdminUserProfilePage />} />

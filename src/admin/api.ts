@@ -2344,3 +2344,175 @@ export async function refundAdminPayment(id: string, reason: string): Promise<vo
   }
   await apiRequest<unknown>(`/admin/payments/${idPath(id)}/refund`, "POST", { reason: trimmed });
 }
+
+// ===========================================================================
+// Sesizările utilizatorilor — GET /admin/facility-reports[/{id}] și
+// PATCH /admin/facility-reports/{id} (KAN-109). Fotografia: GET /facility-reports/{id}/photo
+// (cu autentificare, deci se descarcă și se afișează local, nu printr-o adresă directă).
+// ===========================================================================
+
+/** Starea unei sesizări: nouă → în lucru → rezolvată (cu redeschidere). */
+export type ReportStatus = "new" | "in_progress" | "resolved";
+export const REPORT_STATUSES: readonly ReportStatus[] = ["new", "in_progress", "resolved"];
+
+/** Schimbările de stare permise de server (aceleași ca în backend). */
+export const REPORT_TRANSITIONS: Record<ReportStatus, readonly ReportStatus[]> = {
+  new: ["in_progress", "resolved"],
+  in_progress: ["resolved"],
+  resolved: ["in_progress"],
+};
+
+/** Lungimea maximă a răspunsului pentru autor. */
+export const REPORT_NOTE_MAX = 500;
+/** Tipurile de imagine acceptate de server pentru fotografie. */
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+/** Cea mai mare fotografie acceptată (serverul primește cel mult 2 MB). */
+const PHOTO_MAX_BYTES = 2 * 1024 * 1024;
+
+export type FacilityReport = {
+  id: string;
+  /** Codul afișat, ex. „SES-12”. */
+  code: string;
+  facilityId: string | null;
+  facilityName: string;
+  bookingId: string | null;
+  description: string;
+  status: ReportStatus;
+  hasPhoto: boolean;
+  /** Răspunsul administratorului, văzut de autor. */
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string | null;
+  resolvedAt: string | null;
+  reporter: { id: string; name: string; email: string | null; role: string | null } | null;
+};
+
+export type FacilityReportsPage = {
+  items: FacilityReport[];
+  /** Câte sesizări are fiecare stare (pentru file). */
+  totals: Record<ReportStatus, number>;
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+};
+
+/** Un text lung (descrierea sau răspunsul), fără să-l tăiem la 200 de caractere. */
+function longReportText(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, max) : null;
+}
+
+/** O adresă de e-mail simplă (doar pentru afișare); altfel `null`. */
+function email(value: unknown): string | null {
+  return typeof value === "string" && value.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(value) ? value : null;
+}
+
+function parseFacilityReport(raw: unknown): FacilityReport | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const code = text(raw.code);
+  const status = oneOf(raw.status, REPORT_STATUSES);
+  const createdAt = dateTime(raw.createdAt);
+  const description = longReportText(raw.description, 1000);
+  if (!id || !code || !status || !createdAt || !description) return null;
+  const reporter = isObject(raw.reporter) ? raw.reporter : null;
+  const reporterId = reporter ? identifier(reporter.id) : null;
+  return {
+    id,
+    code,
+    facilityId: identifier(raw.facilityId),
+    facilityName: text(raw.facilityName) ?? "Facilitate",
+    bookingId: identifier(raw.bookingId),
+    description,
+    status,
+    hasPhoto: raw.hasPhoto === true,
+    adminNote: longReportText(raw.adminNote, REPORT_NOTE_MAX),
+    createdAt,
+    updatedAt: dateTime(raw.updatedAt),
+    resolvedAt: dateTime(raw.resolvedAt),
+    reporter:
+      reporter && reporterId
+        ? { id: reporterId, name: text(reporter.name) ?? "Utilizator", email: email(reporter.email), role: text(reporter.role) }
+        : null,
+  };
+}
+
+/** GET /admin/facility-reports — sesizările, cele mai noi primele, cu totalurile pe stări. */
+export async function getFacilityReports(
+  params: { status: ReportStatus | null; facilityId: string | null; page: number; pageSize: number },
+  signal?: AbortSignal,
+): Promise<FacilityReportsPage> {
+  if (!Number.isInteger(params.page) || params.page < 1) throw new Error("Pagină invalidă.");
+  if (!Number.isInteger(params.pageSize) || params.pageSize < 1 || params.pageSize > 100) throw new Error("Paginare invalidă.");
+  const query = new URLSearchParams({ page: String(params.page), pageSize: String(params.pageSize) });
+  if (params.status) {
+    if (!REPORT_STATUSES.includes(params.status)) throw new Error("Stare invalidă.");
+    query.set("status", params.status);
+  }
+  if (params.facilityId) {
+    if (!identifier(params.facilityId)) throw new Error("Facilitate invalidă.");
+    query.set("facilityId", params.facilityId);
+  }
+  const raw = await apiRequest<unknown>(`/admin/facility-reports?${query.toString()}`, "GET", undefined, {}, { signal });
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru sesizări.");
+  const totals = isObject(raw.totals) ? raw.totals : {};
+  return {
+    items: list(raw.items)
+      .map(parseFacilityReport)
+      .filter((r): r is FacilityReport => r !== null),
+    totals: { new: count(totals.new), in_progress: count(totals.in_progress), resolved: count(totals.resolved) },
+    page: count(raw.page) || params.page,
+    pageSize: count(raw.pageSize) || params.pageSize,
+    totalItems: count(raw.totalItems),
+    totalPages: Math.max(1, count(raw.totalPages)),
+  };
+}
+
+/** GET /admin/facility-reports/{id} — o sesizare (pentru reîmprospătare după o schimbare). */
+export async function getFacilityReport(id: string, signal?: AbortSignal): Promise<FacilityReport> {
+  const report = parseFacilityReport(
+    await apiRequest<unknown>(`/admin/facility-reports/${idPath(id)}`, "GET", undefined, {}, { signal }),
+  );
+  if (!report) throw new Error("Răspuns invalid pentru sesizare.");
+  return report;
+}
+
+/**
+ * PATCH /admin/facility-reports/{id} — schimbă starea și / sau răspunsul pentru autor.
+ * La o stare nouă, autorul primește o notificare în aplicație și pe e-mail.
+ * 409 `INVALID_STATUS_TRANSITION` / `REPORT_STATUS_UNCHANGED`.
+ */
+export async function updateFacilityReport(
+  id: string,
+  change: { status?: ReportStatus; adminNote?: string },
+): Promise<FacilityReport> {
+  const body: { status?: ReportStatus; adminNote?: string } = {};
+  if (change.status) {
+    if (!REPORT_STATUSES.includes(change.status)) throw new Error("Stare invalidă.");
+    body.status = change.status;
+  }
+  if (change.adminNote !== undefined) {
+    const note = change.adminNote.trim();
+    if (note.length > REPORT_NOTE_MAX) throw new Error(`Răspunsul are cel mult ${REPORT_NOTE_MAX} de caractere.`);
+    body.adminNote = note;
+  }
+  if (!body.status && body.adminNote === undefined) throw new Error("Nu există nicio modificare.");
+  const report = parseFacilityReport(await apiRequest<unknown>(`/admin/facility-reports/${idPath(id)}`, "PATCH", body));
+  if (!report) throw new Error("Răspuns invalid la actualizarea sesizării.");
+  return report;
+}
+
+/**
+ * GET /facility-reports/{id}/photo — fotografia, ca fișier local (Blob). Acceptăm doar
+ * JPEG, PNG sau WebP de cel mult 2 MB; orice alt răspuns este refuzat.
+ */
+export async function getFacilityReportPhoto(id: string, signal?: AbortSignal): Promise<Blob> {
+  const file = await apiDownload(`/facility-reports/${idPath(id)}/photo`, { signal });
+  const type = file.blob.type.split(";")[0].trim().toLowerCase();
+  if (!PHOTO_TYPES.includes(type) || file.blob.size === 0 || file.blob.size > PHOTO_MAX_BYTES) {
+    throw new Error("Fotografia nu are un format acceptat.");
+  }
+  return file.blob;
+}

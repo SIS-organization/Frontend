@@ -5,6 +5,7 @@ import {
   ChartIcon,
   CircleHelpIcon,
   ClipboardListIcon,
+  MessageWarningIcon,
   UsersIcon,
 } from "./AdminIcons";
 
@@ -29,6 +30,8 @@ export const adminSections: AdminSection[] = [
   { path: "orar", label: "Orar și incidente", Icon: CalendarRangeIcon, ready: true },
   // Nu e în Figma: administrarea facilităților (KAN-82), adăugată după orar.
   { path: "facilitati", label: "Facilități", Icon: BuildingIcon, ready: true },
+  // Nu e în Figma: sesizările utilizatorilor despre facilități (KAN-109).
+  { path: "sesizari", label: "Sesizări", Icon: MessageWarningIcon, ready: true },
   { path: "rezervari", label: "Rezervări", Icon: ClipboardListIcon, ready: true },
   { path: "utilizatori", label: "Utilizatori", Icon: UsersIcon, ready: true },
   { path: "rapoarte", label: "Rapoarte", Icon: ChartIcon, ready: true },
