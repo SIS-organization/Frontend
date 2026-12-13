@@ -14,8 +14,8 @@ type Props = {
   timezone: string;
   /** Cât timp plata e în curs, fereastra nu se poate închide. */
   onBusyChange: (busy: boolean) => void;
-  /** Rezervarea a fost creată: intervalul nu mai e liber în calendar. */
-  onBooked: () => void;
+  /** Rezervarea a fost creată (primește rezervarea): intervalul nu mai e liber în calendar. */
+  onBooked: (booking: BookingResponse) => void;
   /** Intervalul a fost luat de altcineva între timp. */
   onSlotUnavailable: () => void;
   onDone: () => void;
@@ -107,7 +107,7 @@ export default function BookingCheckout({ facility, slot, timezone, onBusyChange
           expectedPrice: amount.amount,
         });
         setBooking(current);
-        onBooked();
+        onBooked(current);
       }
       if (!current.payment) {
         finish(current, null);
