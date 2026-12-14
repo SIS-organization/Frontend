@@ -27,6 +27,8 @@ function toLocalBooking(booking: BookingResponse): Booking {
       hourCycle: "h23",
     }).format(start),
   );
+  // O rezervare neplătită (`pending_payment`) ține intervalul, deci apare la „Urmează”,
+  // cu eticheta „Așteaptă plata” (`awaitingPayment`).
   const status =
     booking.status === "completed"
       ? "past"
@@ -45,6 +47,9 @@ function toLocalBooking(booking: BookingResponse): Booking {
     campus: booking.facility.campus,
     usesIncludedQuota: booking.usesIncludedQuota,
     createdAt: booking.createdAt,
+    awaitingPayment: booking.status === "pending_payment",
+    paymentDueAt: booking.paymentDueAt ?? null,
+    source: booking,
   };
 }
 

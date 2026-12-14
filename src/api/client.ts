@@ -30,12 +30,49 @@ export const AUTH_TOKEN_KEY = "authToken";
  */
 export const ADMIN_ACTIVITY_KEY = "adminLastActivity";
 
+/** Token-ul de reînnoire (backend: `refreshToken`), folosit de `POST /auth/refresh`. */
+export const REFRESH_TOKEN_KEY = "refreshToken";
+
+/**
+ * Evenimentul trimis când sesiunea a expirat definitiv (reînnoirea nu a reușit).
+ * `AuthProvider` îl ascultă și trimite utilizatorul la autentificare.
+ */
+export const AUTH_EXPIRED_EVENT = "auth:expired";
+
 export function getAuthToken(): string | null {
   try {
     return localStorage.getItem(AUTH_TOKEN_KEY);
   } catch {
     return null;
   }
+}
+
+function getRefreshToken(): string | null {
+  try {
+    return localStorage.getItem(REFRESH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Salvează token-urile sesiunii (sau le șterge, cu `null`). Fără `refreshToken`
+ * (ex. modul mock), cel vechi se șterge, ca să nu rămână al altei sesiuni.
+ */
+export function saveAuthTokens(accessToken: string | null, refreshToken: string | null = null) {
+  try {
+    if (accessToken) localStorage.setItem(AUTH_TOKEN_KEY, accessToken);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+    if (accessToken && refreshToken) localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+    else localStorage.removeItem(REFRESH_TOKEN_KEY);
+  } catch {
+    // localStorage indisponibil (ex. mod privat): sesiunea rămâne doar în memorie.
+  }
+}
+
+/** Modul mock: fără `VITE_API_BASE_URL` sau cu `VITE_USE_MOCK_API=true`. */
+export function isMockApi(): boolean {
+  return !import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_USE_MOCK_API === "true";
 }
 
 const delay = (ms = 250) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,6 +92,113 @@ export type RequestOptions = {
   signal?: AbortSignal;
 };
 
+/**
+ * Backend-ul trimite id-urile ca numere (`"id": 3`), iar paginile utilizatorului le
+ * compară cu id-ul din adresă, care este text (`/facilitati/3`). Aici toate câmpurile
+ * `id` și `…Id` cu valoare numerică devin text, la orice nivel al răspunsului.
+ * Zona de administrare își face singură conversia (`admin/api.ts`), deci rămâne
+ * neatinsă.
+ */
+export function stringifyIds<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(stringifyIds) as T;
+  if (value && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      result[key] =
+        typeof item === "number" && (key === "id" || key.endsWith("Id")) ? String(item) : stringifyIds(item);
+    }
+    return result as T;
+  }
+  return value;
+}
+
+/** Zona de administrare (și clopoțelul ei) își citește singură răspunsurile. */
+const parsedByAdmin = (path: string) => path.startsWith("/admin") || path.startsWith("/notifications");
+
+/** Căile de autentificare nu încearcă reînnoirea (ar intra în buclă sau nu au sens). */
+const isAuthPath = (path: string) => path.startsWith("/auth/");
+
+// Reînnoirea în curs, comună tuturor cererilor din pagină: zece cereri care primesc
+// 401 în același timp declanșează o singură reînnoire.
+let refreshInFlight: Promise<boolean> | null = null;
+
+/**
+ * Cere token-uri noi cu `refreshToken` (`POST /auth/refresh`). Întoarce `true` dacă
+ * sesiunea continuă. Altfel șterge token-urile și anunță `AUTH_EXPIRED_EVENT`.
+ *
+ * Backend-ul încheie sesiunea dacă același token de reînnoire este folosit de două
+ * ori, deci reînnoirea trebuie să fie una singură și între filele deschise: o facem
+ * sub un lacăt comun al browserului (Web Locks), iar după ce îl primim verificăm
+ * dacă altă filă nu a reînnoit deja sesiunea între timp.
+ */
+async function refreshSession(usedToken: string | null): Promise<boolean> {
+  refreshInFlight ??= (async () => {
+    const run = async () => {
+      // Altă filă a reînnoit deja: token-ul de acces salvat s-a schimbat.
+      const current = getAuthToken();
+      if (current && current !== usedToken) return true;
+      const refreshToken = getRefreshToken();
+      if (!refreshToken) return false;
+      try {
+        const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refreshToken }),
+        });
+        if (!response.ok) return false;
+        const tokens = (await response.json()) as { accessToken?: unknown; refreshToken?: unknown };
+        if (typeof tokens.accessToken !== "string" || typeof tokens.refreshToken !== "string") return false;
+        saveAuthTokens(tokens.accessToken, tokens.refreshToken);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const ok = navigator.locks ? await navigator.locks.request("usv-sport-refresh", run) : await run();
+    if (!ok) {
+      saveAuthTokens(null);
+      window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+    }
+    return ok;
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+/**
+ * `fetch` către backend cu token-ul curent. La 401 reînnoiește sesiunea o singură
+ * dată și repetă cererea cu token-ul nou; dacă nu se poate, întoarce tot răspunsul
+ * 401 (iar `AUTH_EXPIRED_EVENT` trimite utilizatorul la autentificare).
+ */
+async function authorizedFetch(path: string, init: RequestInit, headers: Record<string, string>): Promise<Response> {
+  const send = (token: string | null) =>
+    fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+    });
+  const token = getAuthToken();
+  const response = await send(token);
+  if (response.status !== 401 || !token || isAuthPath(path)) return response;
+  if (!(await refreshSession(token))) return response;
+  return send(getAuthToken());
+}
+
+/**
+ * Încheie sesiunea în backend (`POST /auth/logout`), ca token-urile să nu mai poată
+ * fi folosite nici dacă au fost copiate. Nu reînnoiește sesiunea și ignoră erorile:
+ * deconectarea locală are loc oricum.
+ */
+export async function endServerSession(): Promise<void> {
+  const token = getAuthToken();
+  if (isMockApi() || !token) return;
+  try {
+    await fetch(`${API_BASE_URL}/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    // Rețea indisponibilă: token-urile se șterg oricum din browser.
+  }
+}
+
 /** Metodele HTTP folosite de aplicație (PUT doar în zona de administrare). */
 export type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
@@ -65,7 +209,7 @@ export async function apiRequest<T>(
   headers: Record<string, string> = {},
   options: RequestOptions = {},
 ): Promise<T> {
-  const useMock = !import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_USE_MOCK_API === "true";
+  const useMock = isMockApi();
   const token = getAuthToken();
 
   if (useMock) {
@@ -86,26 +230,22 @@ export async function apiRequest<T>(
       return unwrap<T>(adminMock.adminMockHandler(path, method, token, body));
     }
     const mockModule = await import("../mock/apiMock");
-    return unwrap<T>(mockModule.mockApiHandler(path, legacyMethod, body));
+    return stringifyIds(unwrap<T>(mockModule.mockApiHandler(path, legacyMethod, body)));
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...headers,
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    signal: options.signal,
-  });
+  const response = await authorizedFetch(
+    path,
+    { method, ...(body ? { body: JSON.stringify(body) } : {}), signal: options.signal },
+    { "Content-Type": "application/json", ...headers },
+  );
 
   if (!response.ok) throw await errorFromResponse(response);
 
   // 204 No Content (ex. DELETE): nu există corp de citit.
   if (response.status === 204) return undefined as T;
 
-  return unwrap<T>(await response.json());
+  const data = unwrap<T>(await response.json());
+  return parsedByAdmin(path) ? data : stringifyIds(data);
 }
 
 /** Transformă un răspuns de eroare (RFC 7807 sau text) într-un ApiError cu mesaj clar. */
@@ -149,7 +289,7 @@ export type DownloadedFile = {
  * În modul mock, fișierul e generat de mock-ul de administrare.
  */
 export async function apiDownload(path: string, options: RequestOptions = {}): Promise<DownloadedFile> {
-  const useMock = !import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_USE_MOCK_API === "true";
+  const useMock = isMockApi();
   const token = getAuthToken();
 
   if (useMock) {
@@ -169,11 +309,7 @@ export async function apiDownload(path: string, options: RequestOptions = {}): P
     return { blob: new Blob([typed.content], { type: typed.type ?? "text/csv" }), filename: typed.filename ?? null };
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: "GET",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    signal: options.signal,
-  });
+  const response = await authorizedFetch(path, { method: "GET", signal: options.signal }, {});
   if (!response.ok) throw await errorFromResponse(response);
 
   // Content-Disposition: attachment; filename="rezervari.csv"
@@ -195,7 +331,7 @@ export async function apiUpload<T>(
   contentType: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const useMock = !import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_USE_MOCK_API === "true";
+  const useMock = isMockApi();
   const token = getAuthToken();
 
   if (useMock) {
@@ -211,15 +347,11 @@ export async function apiUpload<T>(
     return unwrap<T>(adminMock.adminMockHandler(path, "POST", token, content));
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": contentType,
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: file,
-    signal: options.signal,
-  });
+  const response = await authorizedFetch(
+    path,
+    { method: "POST", body: file, signal: options.signal },
+    { "Content-Type": contentType },
+  );
   if (!response.ok) throw await errorFromResponse(response);
   return unwrap<T>(await response.json());
 }

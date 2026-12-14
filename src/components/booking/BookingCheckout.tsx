@@ -20,6 +20,13 @@ type Props = {
   onSlotUnavailable: () => void;
   onDone: () => void;
   onClose: () => void;
+  /**
+   * Rezervare deja făcută, dar încă neplătită (din „Programările mele”): fereastra
+   * trece direct la plata ei, fără să mai creeze o rezervare.
+   */
+  existingBooking?: BookingResponse;
+  /** Plata a reușit (sau rezervarea nu costă nimic): rezervarea confirmată. */
+  onPaid?: (booking: BookingResponse) => void;
 };
 
 const fieldOrder: CardField[] = ["number", "expiry", "cvc"];
@@ -34,14 +41,25 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-export default function BookingCheckout({ facility, slot, timezone, onBusyChange, onBooked, onSlotUnavailable, onDone, onClose }: Props) {
+export default function BookingCheckout({
+  facility,
+  slot,
+  timezone,
+  onBusyChange,
+  onBooked,
+  onSlotUnavailable,
+  onDone,
+  onClose,
+  existingBooking,
+  onPaid,
+}: Props) {
   const [quoteVersion, setQuoteVersion] = useState(0);
   const [quoteLoad, setQuoteLoad] = useState<{ version: number; quote: PriceQuote | null; error: string | null } | null>(null);
   const [card, setCard] = useState<CardInput>({ number: "", expiry: "", cvc: "" });
   const [fieldErrors, setFieldErrors] = useState<CardErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [booking, setBooking] = useState<BookingResponse | null>(null);
+  const [booking, setBooking] = useState<BookingResponse | null>(existingBooking ?? null);
   const [expired, setExpired] = useState(false);
   const [result, setResult] = useState<{ booking: BookingResponse; payment: Payment | null } | null>(null);
   const inputs = useRef<Partial<Record<CardField, HTMLInputElement | null>>>({});
@@ -77,6 +95,8 @@ export default function BookingCheckout({ facility, slot, timezone, onBusyChange
 
   const finish = (paidBooking: BookingResponse, payment: Payment | null) => {
     setResult({ booking: paidBooking, payment });
+    // Lista din „Programările mele” trece rezervarea din „Așteaptă plata” în „Confirmată”.
+    onPaid?.(paidBooking);
     onDone();
   };
 
@@ -115,7 +135,7 @@ export default function BookingCheckout({ facility, slot, timezone, onBusyChange
       }
       // Cu un procesator real, aici SDK-ul lui ar crea tokenul; serverul primește doar tokenul.
       const payment = await confirmPayment(current.payment.id, tokenizeCard(card.number), crypto.randomUUID());
-      finish({ ...current, status: "confirmed" }, payment);
+      finish({ ...current, status: "confirmed", payment: { ...current.payment, status: payment.status, paidAt: payment.paidAt } }, payment);
     } catch (error: unknown) {
       const code = error instanceof ApiError ? error.code : undefined;
       if (code === "PRICE_CHANGED") {

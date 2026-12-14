@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as authApi from "../api/auth";
 import type { AuthSession, LoginResponse, UsvCredentials, UsvRegistration } from "../api/auth";
-import { ADMIN_ACTIVITY_KEY, AUTH_TOKEN_KEY, getAuthToken } from "../api/client";
+import {
+  ADMIN_ACTIVITY_KEY,
+  AUTH_EXPIRED_EVENT,
+  endServerSession,
+  getAuthToken,
+  saveAuthTokens,
+} from "../api/client";
 import { AuthContext, type AuthContextValue } from "./useAuth";
 
-function saveToken(token: string | null) {
+/** Salvează (sau șterge, cu `null`) token-urile sesiunii. */
+function saveTokens(token: string | null, refreshToken?: string) {
   try {
     // La orice login sau logout, ora ultimei activități din admin pornește de la zero,
     // ca o oră veche (din sesiunea anterioară) să nu delogheze o sesiune nouă.
     localStorage.removeItem(ADMIN_ACTIVITY_KEY);
-    if (token) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-    }
   } catch {
-    // localStorage indisponibil (ex. mod privat): sesiunea rămâne doar în memorie.
+    // localStorage indisponibil (ex. mod privat).
   }
+  saveAuthTokens(token, refreshToken ?? null);
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -28,15 +31,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!getAuthToken()) {
       return;
     }
+    // Un token de acces expirat se reînnoiește automat (api/client.ts); abia dacă nici
+    // asta nu merge, sesiunea se închide.
     authApi
       .getCurrentUser()
       .then(setUser)
-      .catch(() => saveToken(null))
+      .catch(() => saveTokens(null))
       .finally(() => setLoading(false));
   }, []);
 
-  const startSession = useCallback(({ token, user: sessionUser }: LoginResponse) => {
-    saveToken(token);
+  // Sesiunea a expirat definitiv (reînnoirea nu a reușit): utilizatorul ajunge la
+  // autentificare (RequireAuth), indiferent pe ce pagină era.
+  useEffect(() => {
+    const expired = () => setUser(null);
+    window.addEventListener(AUTH_EXPIRED_EVENT, expired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, expired);
+  }, []);
+
+  const startSession = useCallback(({ token, refreshToken, user: sessionUser }: LoginResponse) => {
+    saveTokens(token, refreshToken);
     setUser(sessionUser);
   }, []);
 
@@ -50,8 +63,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
   const loginAsGuest = useCallback(async () => startSession(await authApi.loginAsGuest()), [startSession]);
 
+  // Deconectarea: sesiunea se încheie și în backend (token-urile copiate nu mai
+  // funcționează), apoi token-urile se șterg din browser. Cererea către server nu
+  // întârzie deconectarea: pleacă cu token-ul curent, înainte de ștergere.
   const logout = useCallback(() => {
-    saveToken(null);
+    void endServerSession();
+    saveTokens(null);
     setUser(null);
   }, []);
 

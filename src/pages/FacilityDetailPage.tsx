@@ -265,6 +265,7 @@ export default function FacilityDetailPage() {
               refreshAvailability();
             }}
             onSlotUnavailable={refreshAvailability}
+            onPaid={addBooking}
             onDone={() => setBookingDone(true)}
             onClose={closeBookingModal}
           />

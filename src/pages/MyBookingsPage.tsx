@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon } from "../components/auth/LoginIcons";
 import BookingDetailsDialog from "../components/booking/BookingDetailsDialog";
 import CancelBookingDialog from "../components/booking/CancelBookingDialog";
+import PayBookingDialog from "../components/booking/PayBookingDialog";
 import QuotaCard from "../components/booking/QuotaCard";
 import WaitlistCard from "../components/booking/WaitlistCard";
 import { CheckCircleIcon, CheckIcon, DoorOpenIcon } from "../components/common/AppIcons";
@@ -45,7 +46,13 @@ function FacilityIcon({ name, className }: { name: string; className?: string })
   }
 }
 
-function StatusPill({ status }: { status: Booking["status"] }) {
+function StatusPill({ booking }: { booking: Booking }) {
+  const { status } = booking;
+  if (status === "upcoming" && booking.awaitingPayment) {
+    return (
+      <span className="rounded-md bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">Așteaptă plata</span>
+    );
+  }
   if (status === "upcoming") {
     return (
       <span className="inline-flex items-center gap-1 rounded-md bg-[#e3f0ee] px-2 py-1 text-[11px] font-semibold text-primary">
@@ -88,7 +95,7 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
               <td className="px-5 py-5 text-muted">{dayMonthYearLabel(b.date)}</td>
               <td className="px-5 py-5 text-heading">{interval(b)}</td>
               <td className="px-5 py-5">
-                <StatusPill status={b.status} />
+                <StatusPill booking={b} />
               </td>
               <td className="px-5 py-5 text-right">
                 <button
@@ -110,13 +117,15 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
 
 export default function MyBookingsPage() {
   const [tab, setTab] = useState<TabKey>("upcoming");
-  const { bookings, cancelBooking, releaseEarly, quota, quotaError, bookingsError, waitlist, leaveWaitlist } =
+  const { bookings, addBooking, cancelBooking, releaseEarly, quota, quotaError, bookingsError, waitlist, leaveWaitlist } =
     useBookings();
   const now = useNow();
   const [toCancel, setToCancel] = useState<{ booking: Booking; canCancel: boolean } | null>(null);
   const [releasingId, setReleasingId] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<{ text: string; error?: boolean } | null>(null);
   const [details, setDetails] = useState<Booking | null>(null);
+  // Rezervarea neplătită pentru care e deschisă fereastra de plată.
+  const [toPay, setToPay] = useState<Booking | null>(null);
 
   const upcoming = bookings
     .filter((b) => b.status === "upcoming")
@@ -126,7 +135,9 @@ export default function MyBookingsPage() {
     .sort((a, b) => startOf(b).getTime() - startOf(a).getTime());
   const [featured, ...others] = upcoming;
 
+  // O rezervare neplătită nu este încă confirmată: bannerul apare abia după plată.
   const justConfirmed = upcoming
+    .filter((b) => !b.awaitingPayment)
     .filter((b) => b.createdAt && now.getTime() - new Date(b.createdAt).getTime() < CONFIRMATION_WINDOW_MS)
     .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())[0];
 
@@ -195,7 +206,7 @@ export default function MyBookingsPage() {
             <p className="text-[15px] text-heading">Rezervare confirmată. Ne vedem la antrenament!</p>
             <p className="mt-0.5 text-[12px] text-primary">
               {justConfirmed.facilityName} · {dayMonthYearLabel(justConfirmed.date).replace(/ \d{4}$/, "")},{" "}
-              {interval(justConfirmed)} · Confirmarea a fost trimisă prin e-mail și push.
+              {interval(justConfirmed)} · Confirmarea a fost trimisă prin e-mail.
             </p>
           </div>
           <span className="hidden text-[12px] font-semibold text-primary sm:inline">{justConfirmed.code}</span>
@@ -250,7 +261,7 @@ export default function MyBookingsPage() {
                           <FacilityIcon name={featured.facilityName} className="size-7 text-primary" />
                           {featured.facilityName}
                         </h2>
-                        <StatusPill status={featured.status} />
+                        <StatusPill booking={featured} />
                       </div>
                       <div className="mt-6 flex flex-col gap-5 md:flex-row md:items-center">
                         <div className="flex-1">
@@ -267,7 +278,23 @@ export default function MyBookingsPage() {
                           )}
                         </div>
                       </div>
+                      {featured.awaitingPayment && (
+                        <p className="mt-5 rounded-lg bg-amber-50 px-4 py-3 text-[13px] text-amber-900">
+                          Intervalul este păstrat pentru tine
+                          {featured.paymentDueAt ? ` până la ${clockLabel(new Date(featured.paymentDueAt))}` : ""}. Dacă nu
+                          plătești până atunci, se eliberează.
+                        </p>
+                      )}
                       <div className="mt-6 flex flex-wrap gap-3 border-t border-black/10 pt-6">
+                        {featured.awaitingPayment && featured.source && (
+                          <button
+                            type="button"
+                            onClick={() => setToPay(featured)}
+                            className="h-9 rounded-lg bg-primary px-3.5 text-[13px] font-semibold text-white hover:opacity-90"
+                          >
+                            Plătește acum
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDetails(featured)}
@@ -332,7 +359,16 @@ export default function MyBookingsPage() {
                         {weekdayName(b.date)} · {interval(b)} · 60 minute
                       </p>
                     </div>
-                    <StatusPill status={b.status} />
+                    <StatusPill booking={b} />
+                    {b.awaitingPayment && b.source && (
+                      <button
+                        type="button"
+                        onClick={() => setToPay(b)}
+                        className="text-[13px] font-semibold text-primary hover:underline"
+                      >
+                        Plătește
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setDetails(b)}
@@ -396,6 +432,12 @@ export default function MyBookingsPage() {
               }
             : undefined
         }
+      />
+
+      <PayBookingDialog
+        booking={toPay?.source ?? null}
+        onUpdated={addBooking}
+        onClose={() => setToPay(null)}
       />
 
       <CancelBookingDialog
