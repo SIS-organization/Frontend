@@ -77,7 +77,10 @@ export async function apiRequest<T>(
     if (authResult !== undefined) {
       return unwrap<T>(authResult);
     }
-    if (path.startsWith("/admin")) {
+    // Notificările administratorului (clopoțelul) folosesc rutele comune /notifications;
+    // în mock le servește tot mock-ul de administrare.
+    const adminNotifications = path.startsWith("/notifications") && authMock.mockRoleForToken(token) === "administrator";
+    if (path.startsWith("/admin") || adminNotifications) {
       // Mock-ul de administrare verifică și el rolul (401 / 403), ca backend-ul real.
       const adminMock = await import("../mock/adminMock");
       return unwrap<T>(adminMock.adminMockHandler(path, method, token, body));

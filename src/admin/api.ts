@@ -2559,3 +2559,121 @@ export async function getFacilityReportPhoto(id: string, signal?: AbortSignal): 
   }
   return file.blob;
 }
+
+// ===========================================================================
+// Preferințele contului de administrator — GET / PUT /admin/me/preferences (KAN-83).
+// Se deschid din meniul contului (săgeata din dreapta sus), nu din meniul lateral.
+// Rămâne doar `inAppNotifications`: administratorii primesc notificări doar în
+// aplicație (clopoțelul); opțiunile pe e-mail au fost scoase și din backend.
+// ===========================================================================
+
+export type AdminPreferences = {
+  /** Notificările din clopoțel (sesizări noi, alerte care nu au putut fi livrate). */
+  inAppNotifications: boolean;
+};
+
+/** Valoarea implicită a serverului, până la prima salvare. */
+export const DEFAULT_ADMIN_PREFERENCES: AdminPreferences = { inAppNotifications: true };
+
+function parsePreferences(raw: unknown): AdminPreferences {
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru preferințe.");
+  // Doar `true` / `false`; orice altă valoare înseamnă valoarea implicită.
+  return {
+    inAppNotifications:
+      typeof raw.inAppNotifications === "boolean" ? raw.inAppNotifications : DEFAULT_ADMIN_PREFERENCES.inAppNotifications,
+  };
+}
+
+/** GET /admin/me/preferences — preferințele salvate (sau cele implicite). */
+export async function getAdminPreferences(signal?: AbortSignal): Promise<AdminPreferences> {
+  return parsePreferences(await apiRequest<unknown>("/admin/me/preferences", "GET", undefined, {}, { signal }));
+}
+
+/**
+ * PUT /admin/me/preferences — doar `true` / `false` (serverul refuză câmpurile
+ * necunoscute). Schimbarea apare în jurnal (`preferences_updated`).
+ */
+export async function saveAdminPreferences(preferences: AdminPreferences): Promise<AdminPreferences> {
+  const body: AdminPreferences = { inAppNotifications: preferences.inAppNotifications === true };
+  return parsePreferences(await apiRequest<unknown>("/admin/me/preferences", "PUT", body));
+}
+
+// ===========================================================================
+// Clopoțelul administratorului — notificările din aplicație (aceleași rute ca la
+// utilizatori: /notifications). Administratorii primesc doar două categorii:
+// sesizare nouă și alertă nelivrată, fiecare cu un buton spre pagina potrivită.
+// ===========================================================================
+
+export type AdminNotification = {
+  id: string;
+  category: string | null;
+  title: string;
+  body: string;
+  read: boolean;
+  createdAt: string;
+  /** Butonul din card: pagina din administrare (`/admin/...`), dacă există. */
+  action: { label: string; href: string } | null;
+};
+
+export type AdminNotificationsPage = { items: AdminNotification[]; unreadCount: number };
+
+/** Câte notificări arată clopoțelul (cele mai noi). */
+export const BELL_PAGE_SIZE = 10;
+
+/**
+ * Doar legături către paginile zonei de administrare (ex. „/admin/sesizari?stare=noi”):
+ * fără alt domeniu, fără „//”, „..” sau caractere neobișnuite. Altfel nu afișăm butonul.
+ */
+function adminHref(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 200) return null;
+  return /^\/admin\/[a-z0-9-]+(\/[a-z0-9-]+)*(\?[a-z0-9=&-]*)?$/i.test(value) && !value.includes("..") ? value : null;
+}
+
+function parseAdminNotification(raw: unknown): AdminNotification | null {
+  if (!isObject(raw)) return null;
+  const id = identifier(raw.id);
+  const title = text(raw.title);
+  const createdAt = dateTime(raw.createdAt);
+  if (!id || !title || !createdAt) return null;
+  const action = isObject(raw.action) && raw.action.type === "open_admin_page" ? raw.action : null;
+  const href = action ? adminHref(action.href) : null;
+  return {
+    id,
+    category: text(raw.category),
+    title,
+    body: typeof raw.body === "string" ? raw.body.trim().slice(0, 500) : "",
+    read: raw.read === true,
+    createdAt,
+    action: action && href ? { label: text(action.label) ?? "Deschide", href } : null,
+  };
+}
+
+/** GET /notifications — cele mai noi notificări, cu numărul total de necitite. */
+export async function getAdminNotifications(signal?: AbortSignal): Promise<AdminNotificationsPage> {
+  const query = new URLSearchParams({ page: "1", pageSize: String(BELL_PAGE_SIZE) });
+  const raw = await apiRequest<unknown>(`/notifications?${query.toString()}`, "GET", undefined, {}, { signal });
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru notificări.");
+  return {
+    items: list(raw.items)
+      .slice(0, BELL_PAGE_SIZE)
+      .map(parseAdminNotification)
+      .filter((n): n is AdminNotification => n !== null),
+    unreadCount: count(raw.unreadCount),
+  };
+}
+
+/** GET /notifications/unread-count — numărul de pe clopoțel. */
+export async function getUnreadNotificationsCount(signal?: AbortSignal): Promise<number> {
+  const raw = await apiRequest<unknown>("/notifications/unread-count", "GET", undefined, {}, { signal });
+  return isObject(raw) ? count(raw.unreadCount) : 0;
+}
+
+/** PATCH /notifications/{id} — marchează o notificare ca citită. */
+export async function markNotificationRead(id: string): Promise<void> {
+  await apiRequest<unknown>(`/notifications/${idPath(id)}`, "PATCH", { read: true });
+}
+
+/** POST /notifications/read-all — marchează toate notificările ca citite. */
+export async function markAllNotificationsRead(): Promise<void> {
+  await apiRequest<unknown>("/notifications/read-all", "POST");
+}

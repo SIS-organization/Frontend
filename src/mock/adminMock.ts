@@ -2,6 +2,8 @@
 //   GET  /admin/schedule, GET /admin/bookings, GET /admin/bookings/{bookingId}
 //   POST /admin/bookings/{bookingId}/cancel (rambursează integral plata încasată)
 //   GET /admin/payments/{paymentId}, POST /admin/payments/{paymentId}/refund
+//   GET / PUT /admin/me/preferences (preferințele contului de administrator)
+//   GET /notifications[/unread-count], PATCH /notifications/{id}, POST /notifications/read-all (clopoțelul)
 //   GET /admin/facility-reports[/{id}], PATCH /admin/facility-reports/{id}, GET /facility-reports/{id}/photo
 //   GET  /admin/waitlist, GET /admin/bookings/export (CSV)
 //   GET  /admin/users, GET /admin/users/export (CSV)
@@ -2948,6 +2950,156 @@ function reportPhoto(id: string) {
   return { content, type: "image/png", filename: `sesizare-${report.number}.png` };
 }
 
+// ---------------------------------------------------------------------------
+// Preferințele administratorului (KAN-83): GET / PUT /admin/me/preferences.
+// ---------------------------------------------------------------------------
+
+// Doar notificările în aplicație: opțiunile pe e-mail au fost scoase și din backend (migrarea 0005).
+const PREFERENCE_KEYS = ["inAppNotifications"] as const;
+const PREFERENCE_LABEL: Record<(typeof PREFERENCE_KEYS)[number], string> = {
+  inAppNotifications: "Notificări în platformă",
+};
+/** Până la prima salvare: `true` (ca în backend). */
+const preferences = { inAppNotifications: true };
+
+/** PUT /admin/me/preferences — doar `true` / `false`; câmpurile necunoscute → 400; o schimbare intră în jurnal. */
+function savePreferences(raw: unknown) {
+  if (!isObject(raw)) fail(400, "VALIDATION_ERROR", "Corpul cererii lipsește.");
+  const unknownField = Object.keys(raw).find((key) => !(PREFERENCE_KEYS as readonly string[]).includes(key));
+  if (unknownField) fail(400, "VALIDATION_ERROR", `Câmpul „${unknownField}” nu este permis.`);
+  for (const key of PREFERENCE_KEYS) {
+    if (typeof raw[key] !== "boolean") fail(400, "VALIDATION_ERROR", `„${key}” trebuie să fie true sau false.`);
+  }
+  const changed = PREFERENCE_KEYS.filter((key) => preferences[key] !== raw[key]);
+  for (const key of changed) preferences[key] = raw[key] as boolean;
+  if (changed.length > 0) {
+    accessChanges.push({
+      id: `log-pref-${accessChanges.length + 1}`,
+      occurredAt: new Date().toISOString(),
+      type: "preferences_updated",
+      title: "Preferințe actualizate",
+      description: changed.map((key) => `${PREFERENCE_LABEL[key]}: ${preferences[key] ? "activ" : "oprit"}`).join("; "),
+      actor: ADMIN_ACTOR,
+      facilityId: null,
+      reference: "U-4",
+      result: "Salvate",
+    });
+  }
+  return { ...preferences };
+}
+
+// ---------------------------------------------------------------------------
+// Clopoțelul administratorului: GET /notifications, GET /notifications/unread-count,
+// PATCH /notifications/{id}, POST /notifications/read-all (doar cu tokenul de
+// administrator; utilizatorii au mock-ul lor). Ca în backend: o sesizare nouă și o
+// alertă nelivrată, fiecare cu butonul spre pagina din administrare.
+// ---------------------------------------------------------------------------
+
+type MockAdminNotification = {
+  id: string;
+  category: "facility_report_new" | "delivery_failed";
+  title: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
+};
+
+const ADMIN_NOTIFICATION_LINKS = {
+  facility_report_new: { label: "Vezi sesizările", href: "/admin/sesizari?stare=noi" },
+  delivery_failed: { label: "Vezi jurnalul", href: "/admin/jurnal" },
+};
+
+const adminNotifications: MockAdminNotification[] = [];
+let adminNotificationCounter = 0;
+
+/** Adaugă o notificare în clopoțel, doar dacă administratorul nu a oprit „Notificări în platformă”. */
+function notifyAdmin(category: MockAdminNotification["category"], title: string, body: string, createdAt = new Date().toISOString()) {
+  if (!preferences.inAppNotifications) return;
+  adminNotificationCounter += 1;
+  adminNotifications.push({ id: `n-${adminNotificationCounter}`, category, title, body, readAt: null, createdAt });
+}
+
+/** Notificările inițiale: sesizările noi și alerta care nu a putut fi livrată (create o singură dată). */
+let adminNotificationsSeeded = false;
+function seedAdminNotifications() {
+  if (adminNotificationsSeeded) return;
+  adminNotificationsSeeded = true;
+  seedReports();
+  for (const r of [...reports.values()].filter((x) => x.status === "new").sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    const author = USERS.find((u) => u.id === r.reporterId)?.name ?? "Utilizator";
+    const short = r.description.length > 120 ? `${r.description.slice(0, 119)}…` : r.description;
+    notifyAdmin("facility_report_new", `Sesizare nouă: ${facilityName(r.facilityId)}`, `SES-${r.number} · ${author}: „${short}”`, r.createdAt);
+  }
+  notifyAdmin(
+    "delivery_failed",
+    "Notificare nelivrată: USV-1213-042 · E-mail",
+    "Andrei Munteanu · 5 încercări · Serverul de e-mail nu a răspuns la timp. Poți reîncerca din Jurnal și notificări.",
+    new Date(Date.now() - 50 * 60_000).toISOString(),
+  );
+  // Cea mai veche sesizare nouă a fost deja văzută.
+  if (adminNotifications[0]) adminNotifications[0].readAt = adminNotifications[0].createdAt;
+}
+
+function adminNotificationJson(n: MockAdminNotification) {
+  const link = ADMIN_NOTIFICATION_LINKS[n.category];
+  return {
+    id: n.id,
+    category: n.category,
+    priority: "normal",
+    title: n.title,
+    body: n.body,
+    read: n.readAt !== null,
+    readAt: n.readAt,
+    createdAt: n.createdAt,
+    deliveredVia: ["in_app"],
+    related: { bookingId: null, facilityId: null, waitlistEntryId: null, incidentId: null },
+    action: { type: "open_admin_page", label: link.label, href: link.href },
+    offer: null,
+  };
+}
+
+const unreadAdminNotifications = () => adminNotifications.filter((n) => n.readAt === null).length;
+
+/** Rutele /notifications pentru administrator. */
+function adminNotificationsRoute(route: string, method: HttpMethod, query: URLSearchParams, body: unknown) {
+  seedAdminNotifications();
+  if (route === "/notifications" && method === "GET") {
+    const page = Number(query.get("page") ?? 1);
+    const pageSize = Number(query.get("pageSize") ?? 20);
+    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      fail(400, "VALIDATION_ERROR", "Paginare invalidă.");
+    }
+    const sorted = [...adminNotifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const start = (page - 1) * pageSize;
+    return {
+      page,
+      pageSize,
+      totalItems: sorted.length,
+      totalPages: Math.ceil(sorted.length / pageSize),
+      unreadCount: unreadAdminNotifications(),
+      items: sorted.slice(start, start + pageSize).map(adminNotificationJson),
+    };
+  }
+  if (route === "/notifications/unread-count" && method === "GET") return { unreadCount: unreadAdminNotifications() };
+  if (route === "/notifications/read-all" && method === "POST") {
+    const now = new Date().toISOString();
+    for (const n of adminNotifications) n.readAt ??= now;
+    return undefined;
+  }
+  const one = /^\/notifications\/([A-Za-z0-9_-]{1,64})$/.exec(route);
+  if (one) {
+    const n = adminNotifications.find((x) => x.id === one[1]);
+    if (!n) fail(404, "NOT_FOUND", "Notificarea nu există.");
+    if (method === "GET") return adminNotificationJson(n);
+    if (method === "PATCH") {
+      if (!isObject(body) || typeof body.read !== "boolean") fail(400, "VALIDATION_ERROR", "Trimite { read: true | false }.");
+      n.readAt = body.read ? (n.readAt ?? new Date().toISOString()) : null;
+      return adminNotificationJson(n);
+    }
+  }
+  fail(404, "NOT_FOUND", "Resursa nu există.");
+}
+
 export function adminMockHandler(path: string, method: HttpMethod, token: string | null | undefined, body?: unknown) {
   requireAdmin(token);
 
@@ -2980,6 +3132,10 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   if (route === "/admin/reports/monthly" && method === "GET") return monthlyHistory();
   if (route === "/admin/reports/monthly/send-now" && method === "POST") return sendMonthlyNow(query);
   if (route === "/admin/users" && method === "GET") return listUsers(query);
+
+  if (route.startsWith("/notifications")) return adminNotificationsRoute(route, method, query, body);
+  if (route === "/admin/me/preferences" && method === "GET") return { ...preferences };
+  if (route === "/admin/me/preferences" && method === "PUT") return savePreferences(body);
 
   // Sesizările: lista, una anume (GET / PATCH) și fotografia (ruta e comună cu autorul).
   if (route === "/admin/facility-reports" && method === "GET") return listReports(query, facilityId);

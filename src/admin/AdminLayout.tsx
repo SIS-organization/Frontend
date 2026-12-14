@@ -2,13 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import LogoutConfirmDialog from "../components/common/LogoutConfirmDialog";
 import { useAuth } from "../context/useAuth";
-import { ActivityIcon, ChevronDownIcon, LogOutIcon, ShieldCheckIcon } from "./AdminIcons";
+import { ActivityIcon, ChevronDownIcon, LogOutIcon, ShieldCheckIcon, SlidersIcon } from "./AdminIcons";
+import AdminPreferencesDialog from "./components/AdminPreferencesDialog";
+import NotificationBell from "./components/NotificationBell";
 import { COMING_SOON, adminHelpSection, adminSections, allAdminSections, type AdminSection } from "./adminNav";
 import { formatLongDate, todayInBucharest } from "./time";
 import { useIdleLogout } from "./useIdleLogout";
 
 // Layout-ul zonei de administrare (Figma: „Administrare · Baza sportivă · Desktop”):
 // meniul din stânga, antetul cu calea curentă și contul, conținutul paginii și subsolul.
+// În dreapta sus: clopoțelul notificărilor (doar în aplicație) și meniul contului
+// (săgeata), cu „Preferințe” și „Deconectare”.
 
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000; // deconectare automată după 15 minute fără activitate
 
@@ -55,8 +59,11 @@ function SidebarItem({ section }: { section: AdminSection }) {
   );
 }
 
-/** Săgeata din dreapta antetului: deschide meniul contului (deocamdată doar „Deconectare”). */
-function AccountMenu({ onLogout }: { onLogout: () => void }) {
+/**
+ * Săgeata din dreapta antetului: deschide meniul contului, cu „Preferințe” (fereastra
+ * preferințelor, KAN-83) și „Deconectare” (cu întrebarea de confirmare).
+ */
+function AccountMenu({ onPreferences, onLogout }: { onPreferences: () => void; onLogout: () => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -95,6 +102,19 @@ function AccountMenu({ onLogout }: { onLogout: () => void }) {
             role="menuitem"
             onClick={() => {
               setOpen(false);
+              onPreferences();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-heading hover:bg-bg"
+          >
+            <SlidersIcon className="size-4" />
+            Preferințe
+          </button>
+          <div role="separator" className="my-1 h-px bg-[#eef3f1]" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
               onLogout();
             }}
             className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-xs font-semibold text-heading hover:bg-bg"
@@ -123,6 +143,8 @@ export default function AdminLayout() {
   // Deconectarea din meniu cere confirmare; cea după inactivitate se face direct.
   useIdleLogout(IDLE_TIMEOUT_MS, signOut);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  // Fereastra „Preferințe”, deschisă din meniul contului.
+  const [showPreferences, setShowPreferences] = useState(false);
 
   // Secțiunea curentă, pentru „Consolă operațională / …” din antet.
   const current = allAdminSections.find((section) => location.pathname.startsWith(`/admin/${section.path}`));
@@ -196,7 +218,8 @@ export default function AdminLayout() {
             <span className="rounded-md bg-[#e9edf5] px-[9px] py-[5px] text-[11px] font-semibold whitespace-nowrap text-[#4a5879]">
               Acces autorizat
             </span>
-            <AccountMenu onLogout={() => setConfirmLogout(true)} />
+            <NotificationBell onUnauthorized={signOut} />
+            <AccountMenu onPreferences={() => setShowPreferences(true)} onLogout={() => setConfirmLogout(true)} />
           </div>
         </header>
 
@@ -229,6 +252,8 @@ export default function AdminLayout() {
           <span>© 2026 USV Sport · Universitatea „Ștefan cel Mare” din Suceava</span>
         </footer>
       </div>
+      {showPreferences && <AdminPreferencesDialog onClose={() => setShowPreferences(false)} onUnauthorized={signOut} />}
+      {/* Aceeași întrebare de confirmare ca la deconectarea din aplicația utilizatorilor. */}
       <LogoutConfirmDialog
         open={confirmLogout}
         name={name}
