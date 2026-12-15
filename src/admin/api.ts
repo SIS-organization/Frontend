@@ -1,5 +1,5 @@
 // Apelurile zonei de administrare, exact după contractul din Swagger
-// (campus_sports_api_final.json). Toate rutele sunt sub /admin și sunt
+// (documentat în backend, docs/api.md). Toate rutele sunt sub /admin și sunt
 // protejate de backend: fără token → 401, fără rolul `administrator` → 403.
 //
 // Fiecare răspuns este verificat la sosire: păstrăm doar câmpurile din contract,
