@@ -294,8 +294,10 @@ export async function apiDownload(path: string, options: RequestOptions = {}): P
 
   if (useMock) {
     await delay();
-    const adminMock = await import("../mock/adminMock");
-    const file: unknown = adminMock.adminMockHandler(path, "GET", token, undefined);
+    // Chitanța utilizatorului vine din mock-ul utilizatorilor; restul fișierelor, din administrare.
+    const file: unknown = path.startsWith("/payments/")
+      ? (await import("../mock/apiMock")).mockApiHandler(path, "GET")
+      : (await import("../mock/adminMock")).adminMockHandler(path, "GET", token, undefined);
     // Conținutul e text (exporturile CSV) sau octeți (ex. fotografia unei sesizări).
     if (
       !file ||

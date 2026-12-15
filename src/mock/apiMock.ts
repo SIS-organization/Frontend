@@ -1,6 +1,6 @@
 import type { BookingResponse } from "../api/bookings";
 import { ApiError } from "../api/client";
-import { confirmPayment, getPayment, priceNewBooking, priceQuote, refundForCancellation, seedPaidBooking } from "./paymentsMock";
+import { confirmPayment, getPayment, listPayments, priceNewBooking, priceQuote, refundForCancellation, seedPaidBooking } from "./paymentsMock";
 import footballFieldImage from "../assets/facilities/football-field.jpg";
 import fitnessRoomImage from "../assets/facilities/fitness-room.png";
 import swimmingPoolImage from "../assets/facilities/swimming-pool.jpg";
@@ -420,6 +420,44 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
     const startTime = query.get("startTime") ?? "";
     // Facilitatea trebuie să existe (altfel eroare, ca până acum); prețurile vin din facilityStore.
     return { success: true, data: priceQuote(findFacility(facilityId).id, startTime, mockBookings) };
+  }
+
+  // GET /payments: plățile mele, cu facilitatea și intervalul rezervării (ca în backend).
+  if ((path === "/payments" || path.startsWith("/payments?")) && method === "GET") {
+    const query = new URLSearchParams(path.split("?")[1] ?? "");
+    const status = query.get("status");
+    const page = Math.max(1, Number(query.get("page") ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize") ?? 20)));
+    const items = listPayments()
+      .filter((payment) => !status || payment.status === status)
+      .map((payment) => {
+        const booking = mockBookings.find((b) => b.id === payment.bookingId);
+        return {
+          ...payment,
+          facility: booking ? { id: booking.facility.id, name: booking.facility.name } : undefined,
+          slot: booking ? { startTime: booking.startTime, endTime: booking.endTime } : undefined,
+        };
+      });
+    return {
+      success: true,
+      data: {
+        page,
+        pageSize,
+        totalItems: items.length,
+        totalPages: Math.ceil(items.length / pageSize),
+        items: items.slice((page - 1) * pageSize, page * pageSize),
+      },
+    };
+  }
+
+  // GET /payments/{id}/receipt: o chitanță PDF demo (doar pentru plățile încasate).
+  const receiptMatch = path.match(/^\/payments\/([^/?]+)\/receipt$/);
+  if (receiptMatch && method === "GET") {
+    const payment = getPayment(decodeURIComponent(receiptMatch[1]));
+    if (payment.status !== "succeeded" && payment.status !== "refunded") {
+      throw new ApiError("Plata nu este încasată, deci nu are chitanță.", 409, "PAYMENT_NOT_COMPLETED");
+    }
+    return { content: demoReceiptPdf(payment), filename: `chitanta-${payment.receiptNumber ?? payment.id}.pdf`, type: "application/pdf" };
   }
 
   const paymentMatch = path.match(/^\/payments\/([^/?]+)$/);
@@ -943,4 +981,59 @@ function mockNotificationPreferences(method: string, body: unknown): unknown {
     }
   }
   return { success: true, data: preferencesJson() };
+}
+
+
+// ---------- Chitanța PDF demo (doar în modul mock) ----------
+// Un PDF minim, valid, scris de mână: o pagină A5 cu rândurile chitanței, în fontul
+// standard Helvetica (fără diacritice, pe care fontul standard nu le are). În backend
+// chitanța reală o generează serverul (fpdf2, cu diacritice).
+
+function demoReceiptPdf(payment: ReturnType<typeof getPayment>): Uint8Array<ArrayBuffer> {
+  const booking = mockBookings.find((b) => b.id === payment.bookingId);
+  const ascii = (value: string) =>
+    value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e]/g, "-").replace(/[()\\]/g, "\\$&");
+  const when = (iso?: string | null) =>
+    iso
+      ? new Intl.DateTimeFormat("ro-RO", { timeZone: timezone, dateStyle: "short", timeStyle: "short" }).format(new Date(iso))
+      : "-";
+  const lines: Array<[number, string]> = [
+    [14, "Chitanta (mod demo)"],
+    [10, payment.receiptNumber ?? ""],
+    [10, ""],
+    [10, `Rezervare: ${payment.bookingCode}`],
+    [10, `Facilitate: ${booking?.facility.name ?? "-"}`],
+    [10, `Interval: ${when(booking?.startTime)}`],
+    [10, `Tarif: ${payment.priceTier === "full" ? "pret intreg" : "pret redus"}`],
+    [10, `Suma: ${payment.amount.amount.toFixed(2).replace(".", ",")} lei`],
+    [10, `Platita la: ${when(payment.paidAt)}`],
+    [10, `Card: ${payment.card?.brand ?? "-"} **** ${payment.card?.last4 ?? ""}`],
+    ...(payment.refunds ?? []).map((r): [number, string] => [10, `Rambursare: ${r.amount.amount.toFixed(2).replace(".", ",")} lei`]),
+  ];
+  let y = 560;
+  const text = lines
+    .map(([size, line]) => {
+      const row = `BT /F1 ${size} Tf 40 ${y} Td (${ascii(line)}) Tj ET`;
+      y -= size + 10;
+      return row;
+    })
+    .join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 595] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(pdf);
 }

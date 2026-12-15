@@ -10,6 +10,7 @@ import UsvAccountPage from "./pages/UsvAccountPage";
 import FacilitiesPage from "./pages/FacilitiesPage";
 import FacilityDetailPage from "./pages/FacilityDetailPage";
 import MyBookingsPage from "./pages/MyBookingsPage";
+import MyPaymentsPage from "./pages/MyPaymentsPage";
 import NotificationsPage from "./pages/NotificationsPage";
 import QuickCancelPage from "./pages/QuickCancelPage";
 
@@ -46,6 +47,7 @@ export default function App() {
           <Route index element={<FacilitiesPage />} />
           <Route path="facilitati/:id" element={<FacilityDetailPage />} />
           <Route path="programari" element={<MyBookingsPage />} />
+          <Route path="plati" element={<MyPaymentsPage />} />
           <Route path="notificari" element={<NotificationsPage />} />
           <Route path="anulare-rapida/:token" element={<QuickCancelPage />} />
         </Route>

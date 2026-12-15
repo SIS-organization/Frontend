@@ -1,8 +1,9 @@
-import { BellIcon, CalendarIcon, GridIcon } from "../common/AppIcons";
+import { BellIcon, CalendarIcon, CreditCardIcon, GridIcon } from "../common/AppIcons";
 
 export const navItems = [
   { to: "/", label: "Facilități", Icon: GridIcon },
   { to: "/programari", label: "Programările mele", Icon: CalendarIcon },
+  { to: "/plati", label: "Plățile mele", Icon: CreditCardIcon },
   { to: "/notificari", label: "Notificări", Icon: BellIcon },
 ];
 
@@ -10,6 +11,7 @@ export const navItems = [
 export function pageTitle(pathname: string): string {
   if (pathname.startsWith("/programari")) return "Programările mele";
   if (pathname.startsWith("/notificari")) return "Notificări";
+  if (pathname.startsWith("/plati")) return "Plățile mele";
   if (pathname.startsWith("/anulare-rapida")) return "Eliberează locul";
   return "Facilități";
 }

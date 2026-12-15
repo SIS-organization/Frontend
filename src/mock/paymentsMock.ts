@@ -167,6 +167,13 @@ export function confirmPayment(paymentId: string, token: string, bookings: Booki
   return { ...payment };
 }
 
+/** Toate plățile din mock (pentru GET /payments), cele mai noi primele. */
+export function listPayments(): Payment[] {
+  return [...payments.values()]
+    .map((payment) => ({ ...payment, refunds: [...(payment.refunds ?? [])] }))
+    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
+}
+
 /** GET /payments/{id} */
 export function getPayment(paymentId: string): Payment {
   const payment = payments.get(paymentId);
