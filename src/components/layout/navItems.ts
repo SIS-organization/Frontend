@@ -10,5 +10,6 @@ export const navItems = [
 export function pageTitle(pathname: string): string {
   if (pathname.startsWith("/programari")) return "Programările mele";
   if (pathname.startsWith("/notificari")) return "Notificări";
+  if (pathname.startsWith("/anulare-rapida")) return "Eliberează locul";
   return "Facilități";
 }

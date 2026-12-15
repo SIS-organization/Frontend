@@ -80,6 +80,18 @@ export type CancelBookingResult = {
   booking: BookingResponse;
   quotaRestored: boolean;
   waitlistNotified: number;
+  /** Rambursarea integrală, dacă rezervarea fusese plătită. */
+  refund?: { amount: Money } | null;
+};
+
+/** Motivul pentru care rezervarea din linkul rapid nu se mai poate anula. */
+export type QuickCancelBlock = "CANCELLATION_WINDOW_EXPIRED" | "BOOKING_NOT_CANCELLABLE_IN_STATE";
+
+/** GET /bookings/quick-cancel/{token}: rezervarea și dacă se mai poate anula. */
+export type QuickCancelInfo = {
+  booking: BookingResponse;
+  canCancel: boolean;
+  reasonIfNot: QuickCancelBlock | string | null;
 };
 
 export async function getUserQuota(month?: string): Promise<UserQuota> {
@@ -122,4 +134,18 @@ export async function releaseEarly(id: string, releaseFrom = new Date().toISOStr
     "POST",
     { releaseFrom },
   );
+}
+
+/**
+ * Linkul rapid de anulare din reminder („Nu mai poți ajunge? Eliberează locul”).
+ * Tokenul este legat de cont și expiră la începutul rezervării: 410 LINK_EXPIRED;
+ * un token alterat sau al altui cont primește 404.
+ */
+export async function getQuickCancel(token: string): Promise<QuickCancelInfo> {
+  return apiRequest<QuickCancelInfo>(`/bookings/quick-cancel/${encodeURIComponent(token)}`);
+}
+
+/** Confirmă anularea prin linkul rapid (aceleași reguli ca anularea obișnuită). */
+export async function confirmQuickCancel(token: string): Promise<CancelBookingResult> {
+  return apiRequest<CancelBookingResult>(`/bookings/quick-cancel/${encodeURIComponent(token)}`, "POST");
 }

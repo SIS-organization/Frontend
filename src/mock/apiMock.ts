@@ -324,6 +324,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
   const waitlistResult = mockWaitlistHandler(path, method, body);
   if (waitlistResult !== undefined) return waitlistResult;
   if (path.startsWith("/notifications")) return mockNotificationsHandler(path, method, body);
+  if (path.startsWith("/bookings/quick-cancel/")) return mockQuickCancel(path, method);
 
   if (path === "/rules" && method === "GET") {
     return { success: true, data: RULES };
@@ -840,4 +841,35 @@ function mockNotificationsHandler(path: string, method: string, body?: unknown) 
     notification.readAt = read ? (notification.readAt ?? new Date().toISOString()) : null;
   }
   return { success: true, data: notificationJson(notification) };
+}
+
+
+// ---------- Anularea rapidă din reminder (doar în modul mock) ----------
+// Tokenul demo are forma „mock-qc.{idRezervare}.token” (vezi reminderul din notificări).
+// Regulile sunt ca în backend: rezervare confirmată, cu cel puțin 2 ore înainte.
+
+function mockQuickCancel(path: string, method: string): unknown {
+  const token = decodeURIComponent(path.slice("/bookings/quick-cancel/".length));
+  const bookingId = /^mock-qc\.([A-Za-z0-9_-]+)\.token$/.exec(token)?.[1];
+  const booking = bookingId ? mockBookings.find((b) => b.id === bookingId) : undefined;
+  if (!booking) throw new ApiError("Linkul de anulare nu este valid.", 404, "NOT_FOUND");
+  if (Date.parse(booking.startTime) <= Date.now()) {
+    throw new ApiError("Linkul a expirat: rezervarea a început deja.", 410, "LINK_EXPIRED");
+  }
+  const reason =
+    booking.status !== "confirmed"
+      ? "BOOKING_NOT_CANCELLABLE_IN_STATE"
+      : Date.parse(booking.startTime) - Date.now() < 2 * 3_600_000
+        ? "CANCELLATION_WINDOW_EXPIRED"
+        : null;
+  if (method === "GET") {
+    return { success: true, data: { booking, canCancel: reason === null, reasonIfNot: reason } };
+  }
+  if (method === "POST") {
+    if (reason === "BOOKING_NOT_CANCELLABLE_IN_STATE") throw new ApiError("Rezervarea nu mai este activă.", 409, reason);
+    if (reason) throw new ApiError("Mai puțin de 2 ore până la început.", 422, reason);
+    // Aceeași anulare ca POST /bookings/{id}/cancel (cota și rambursarea).
+    return mockApiHandler(`/bookings/${booking.id}/cancel`, "POST");
+  }
+  throw new ApiError("Metodă nepermisă.", 405, "METHOD_NOT_ALLOWED");
 }

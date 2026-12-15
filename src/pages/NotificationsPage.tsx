@@ -83,9 +83,16 @@ function slotLabel(slot: TimeSlot) {
 
 type Result = { text: string; error?: boolean };
 
+/**
+ * Notificările care vorbesc despre o rezervare încă activă (confirmarea, reminderul, chitanța).
+ * Dacă rezervarea a fost între timp anulată sau s-a încheiat, cardul spune asta, ca reminderul
+ * să nu mai pară valabil după ce ai eliberat locul.
+ */
+const ABOUT_ACTIVE_BOOKING = new Set(["booking_confirmation", "reminder", "payment_receipt"]);
+
 export default function NotificationsPage() {
   const navigate = useNavigate();
-  const { acceptOffer, declineOffer } = useBookings();
+  const { acceptOffer, declineOffer, bookings } = useBookings();
   const [tab, setTab] = useState<NotificationTab>("all");
   // Notificările încărcate pentru tabul curent (paginile se adaugă la „Încarcă mai multe”).
   const [load, setLoad] = useState<{ tab: NotificationTab; items: UserNotification[]; page: number; totalPages: number } | null>(
@@ -226,6 +233,20 @@ export default function NotificationsPage() {
     navigate(to);
   };
 
+  /** Starea de acum a rezervării din notificare, dacă nu mai este activă (altfel null). */
+  const bookingNote = (n: UserNotification): string | null => {
+    if (!n.bookingId || !ABOUT_ACTIVE_BOOKING.has(n.category)) return null;
+    const booking = bookings.find((b) => b.id === n.bookingId);
+    if (booking?.status === "cancelled") {
+      const at = booking.source?.cancelledAt ? ` (${momentLabel(booking.source.cancelledAt)})` : "";
+      return booking.source?.cancelledBy === "user"
+        ? `Ai eliberat locul: rezervarea a fost anulată${at}.`
+        : `Rezervarea a fost anulată${at}.`;
+    }
+    if (booking?.status === "past") return "Rezervarea s-a încheiat.";
+    return null;
+  };
+
   const hasMore = load?.tab === tab && load.page < load.totalPages;
 
   return (
@@ -312,6 +333,12 @@ export default function NotificationsPage() {
                 </h2>
                 {/* Textul vine de la server și e afișat ca text simplu. */}
                 {n.body && <p className="whitespace-pre-line text-[13px] leading-relaxed text-muted">{n.body}</p>}
+
+                {bookingNote(n) && (
+                  <p className="mt-1 w-fit rounded-lg bg-black/5 px-3 py-1.5 text-[12px] font-semibold text-muted">
+                    {bookingNote(n)}
+                  </p>
+                )}
 
                 {n.offer && (
                   <div className="mt-2 rounded-xl bg-[#f3f8f7] px-4 py-3 text-[13px]">
