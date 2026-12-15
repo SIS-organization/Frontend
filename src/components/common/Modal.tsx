@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { useScrollLock } from "../../hooks/useScrollLock";
 
 type Props = {
   open: boolean;
@@ -10,6 +11,9 @@ type Props = {
 };
 
 export default function Modal({ open, title, onClose, children, size = "md" }: Props) {
+  // Cât timp fereastra e deschisă, pagina din spate nu se derulează.
+  useScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
 

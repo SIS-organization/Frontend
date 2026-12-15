@@ -9,6 +9,7 @@
 //   - role="dialog" + aria-modal + titlu legat prin aria-labelledby.
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useScrollLock } from "../../hooks/useScrollLock";
 
 export default function AdminDialog(props: {
   /** Titlul ferestrei (citit și de cititoarele de ecran). */
@@ -32,19 +33,9 @@ export default function AdminDialog(props: {
     closeState.current = { onClose, locked };
   });
 
-  // Derularea paginii e blocată; lățimea barei de derulare devine spațiu în dreapta,
-  // ca pagina din spate să nu „sară” în lateral. La închidere refacem valorile anterioare.
-  useEffect(() => {
-    const root = document.documentElement;
-    const scrollbar = window.innerWidth - root.clientWidth;
-    const previous = { overflow: root.style.overflow, paddingRight: root.style.paddingRight };
-    root.style.overflow = "hidden";
-    if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`;
-    return () => {
-      root.style.overflow = previous.overflow;
-      root.style.paddingRight = previous.paddingRight;
-    };
-  }, []);
+  // Derularea paginii e blocată cât timp fereastra e deschisă (aceeași blocare ca la
+  // ferestrele utilizatorului, ca mai multe ferestre suprapuse să nu se încurce).
+  useScrollLock(true);
 
   // Focusul intră pe „Închide” și revine la elementul anterior; Escape închide fereastra.
   useEffect(() => {
