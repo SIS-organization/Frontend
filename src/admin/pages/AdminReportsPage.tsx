@@ -4,6 +4,7 @@
 //   GET /admin/reports/summary  → indicatorii, distribuția pe facilități, mentenanța
 //   GET /admin/reports/export   → același raport ca fișier PDF, CSV sau XLSX
 //   GET /facilities             → lista pentru filtrul „Toate facilitățile”
+// Blocul „Încasări” are și graficele încasărilor (RevenueChart, KAN-114).
 // Dedesubt, „Gradul de ocupare” (OccupancySection, GET /admin/reports/occupancy, aceleași
 // filtre) și „Raportul lunar pe e-mail” (MonthlyReportSection): istoricul trimiterilor
 // automate și „Trimite-mi acum” (GET /admin/reports/monthly, POST .../send-now).
@@ -28,6 +29,7 @@ import {
 import { Card, Select, primaryButton, secondaryButton } from "../components/ActivityForm";
 import MonthlyReportSection from "../components/MonthlyReportSection";
 import OccupancySection from "../components/OccupancySection";
+import RevenueChart from "../components/RevenueChart";
 import { lei } from "../bookingText";
 import { saveFile } from "../download";
 import { shiftDate, todayInBucharest } from "../time";
@@ -260,6 +262,8 @@ export default function AdminReportsPage() {
               {report.revenue.reducedPriceBookings} {report.revenue.reducedPriceBookings === 1 ? "plată" : "plăți"} la preț
               redus · {report.revenue.fullPriceBookings} la preț întreg
             </p>
+            {/* KAN-114: graficele încasărilor (împărțirea net / rambursat și netul pe facilități). */}
+            <RevenueChart revenue={report.revenue} rows={report.byFacility} />
           </Card>
         )}
 
