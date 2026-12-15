@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "../api/client";
 import type { WaitlistEntry } from "../api/waitlist";
+import { getMyRating, type Rating } from "../api/ratings";
+import RatingDialog from "../components/rating/RatingDialog";
+import { Stars } from "../components/rating/Stars";
 import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon } from "../components/auth/LoginIcons";
 import BookingDetailsDialog from "../components/booking/BookingDetailsDialog";
 import CancelBookingDialog from "../components/booking/CancelBookingDialog";
@@ -76,7 +79,15 @@ function StatusPill({ booking }: { booking: Booking }) {
   );
 }
 
-function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (booking: Booking) => void }) {
+type HistoryProps = {
+  items: Booking[];
+  onDetails: (booking: Booking) => void;
+  /** Evaluările rezervărilor încheiate: `undefined` = se încarcă, `null` = neevaluată. */
+  ratings: Record<string, Rating | null | undefined>;
+  onRate: (booking: Booking) => void;
+};
+
+function HistoryTable({ items, onDetails, ratings, onRate }: HistoryProps) {
   if (items.length === 0) {
     return <p className="rounded-2xl border border-black/10 bg-white p-6 text-sm text-muted">Nu ai încă rezervări în istoric.</p>;
   }
@@ -89,6 +100,7 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
             <th className="px-5 pb-6 pt-3 font-normal">Data</th>
             <th className="px-5 pb-6 pt-3 font-normal">Interval</th>
             <th className="px-5 pb-6 pt-3 font-normal">Stare</th>
+            <th className="px-5 pb-6 pt-3 font-normal">Evaluare</th>
             <th className="px-5 pb-6 pt-3" />
           </tr>
         </thead>
@@ -100,6 +112,23 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
               <td className="px-5 py-5 text-heading">{interval(b)}</td>
               <td className="px-5 py-5">
                 <StatusPill booking={b} />
+              </td>
+              <td className="px-5 py-5">
+                {/* Doar rezervările încheiate (nu cele anulate) se pot evalua. */}
+                {b.status !== "past" ? (
+                  <span className="text-muted">—</span>
+                ) : ratings[b.id] === undefined ? (
+                  <span className="text-muted">…</span>
+                ) : ratings[b.id] ? (
+                  <button type="button" onClick={() => onRate(b)} className="inline-flex items-center gap-2 hover:underline">
+                    <Stars value={ratings[b.id]?.score ?? 0} />
+                    <span className="text-[12px] font-semibold text-primary">Modifică</span>
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => onRate(b)} className="font-semibold text-primary hover:underline">
+                    Evaluează
+                  </button>
+                )}
               </td>
               <td className="px-5 py-5 text-right">
                 <button
@@ -171,6 +200,32 @@ export default function MyBookingsPage() {
     .filter((b) => b.status !== "upcoming")
     .sort((a, b) => startOf(b).getTime() - startOf(a).getTime());
   const [featured, ...others] = upcoming;
+
+  // Evaluările rezervărilor încheiate (din istoric) și rezervarea care se evaluează acum.
+  const [ratings, setRatings] = useState<Record<string, Rating | null>>({});
+  const [toRate, setToRate] = useState<Booking | null>(null);
+  // Rezervările încheiate al căror stadiu de evaluare nu e încă citit (cel mult 30, cele mai noi).
+  const unrated = history
+    .filter((b) => b.status === "past" && !(b.id in ratings))
+    .slice(0, 30)
+    .map((b) => b.id)
+    .join(",");
+  useEffect(() => {
+    if (!unrated) return;
+    const controller = new AbortController();
+    // GET /bookings/{id}/rating pentru fiecare; o eroare lasă rândul cu „Evaluează”.
+    void Promise.all(
+      unrated.split(",").map((id) =>
+        getMyRating(id, controller.signal)
+          .then((rating) => [id, rating] as const)
+          .catch(() => [id, null] as const),
+      ),
+    ).then((pairs) => {
+      if (!controller.signal.aborted) setRatings((current) => ({ ...current, ...Object.fromEntries(pairs) }));
+    });
+    return () => controller.abort();
+  }, [unrated]);
+
 
   // O rezervare neplătită nu este încă confirmată: bannerul apare abia după plată.
   const justConfirmed = upcoming
@@ -502,7 +557,9 @@ export default function MyBookingsPage() {
             </>
           )}
 
-          {tab === "history" && <HistoryTable items={history} onDetails={setDetails} />}
+          {tab === "history" && (
+            <HistoryTable items={history} onDetails={setDetails} ratings={ratings} onRate={setToRate} />
+          )}
 
           {tab === "waitlist" &&
             (waitlist.length === 0 ? (
@@ -543,7 +600,7 @@ export default function MyBookingsPage() {
             <h2 className="text-[22px] text-heading">Istoric recent</h2>
             <span className="text-[12px] text-muted">{monthYearLabel(now)}</span>
           </div>
-          <HistoryTable items={history.slice(0, 5)} onDetails={setDetails} />
+          <HistoryTable items={history.slice(0, 5)} onDetails={setDetails} ratings={ratings} onRate={setToRate} />
         </section>
       )}
 
@@ -559,6 +616,15 @@ export default function MyBookingsPage() {
               }
             : undefined
         }
+      />
+
+      <RatingDialog
+        booking={toRate}
+        onClose={() => setToRate(null)}
+        onChanged={(id, rating) => {
+          setRatings((current) => ({ ...current, [id]: rating }));
+          setActionResult({ text: rating ? "Mulțumim! Evaluarea a fost salvată." : "Evaluarea a fost retrasă." });
+        }}
       />
 
       <RescheduleDialog booking={toMove} onClose={() => setToMove(null)} onMoved={(text) => setActionResult({ text })} />

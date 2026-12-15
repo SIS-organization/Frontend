@@ -5,6 +5,7 @@ import Modal from "../components/common/Modal";
 import TimeGrid, { TimeGridLegend } from "../components/booking/TimeGrid";
 import BookingCheckout from "../components/booking/BookingCheckout";
 import WaitlistJoinPanel from "../components/booking/WaitlistJoinPanel";
+import FacilityReviews from "../components/rating/FacilityReviews";
 import { useBookings } from "../context/useBookings";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
@@ -173,55 +174,60 @@ export default function FacilityDetailPage() {
       </header>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <section className="rounded-xl border border-gray-200 bg-white p-4">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium">
-              {formatDate(from)} – {formatDate(to)}
-            </p>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" onClick={() => changeWeek(0)}>Astăzi</Button>
-              <Button
-                variant="outline"
-                onClick={() => changeWeek(offset - 1)}
-                aria-label="Săptămâna anterioară"
-              >
-                ←
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => changeWeek(offset + 1)}
-                aria-label="Săptămâna următoare"
-              >
-                →
-              </Button>
+        <div className="flex min-w-0 flex-col gap-6">
+          <section className="rounded-xl border border-gray-200 bg-white p-4">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium">
+                {formatDate(from)} – {formatDate(to)}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={() => changeWeek(0)}>Astăzi</Button>
+                <Button
+                  variant="outline"
+                  onClick={() => changeWeek(offset - 1)}
+                  aria-label="Săptămâna anterioară"
+                >
+                  ←
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => changeWeek(offset + 1)}
+                  aria-label="Săptămâna următoare"
+                >
+                  →
+                </Button>
+              </div>
             </div>
-          </div>
 
-          {availabilityError && (
-            <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              Disponibilitatea nu a putut fi încărcată: {availabilityError}
+            {availabilityError && (
+              <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                Disponibilitatea nu a putut fi încărcată: {availabilityError}
+              </p>
+            )}
+            {loadingAvailability ? (
+              <p className="py-6 text-center text-sm text-muted">Se încarcă disponibilitatea…</p>
+            ) : !availabilityError && days.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted">Nu există intervale publicate pentru această săptămână.</p>
+            ) : (
+              <TimeGrid
+                days={days}
+                timezone={timezone}
+                selectedStartTime={currentSelection?.slot.startTime ?? null}
+                onSelect={(date, slot) => setSelected({ facilityId: facility.id, date, slot })}
+                cellLabel={myWaitlistLabel}
+              />
+            )}
+
+            <TimeGridLegend />
+            <p className="mt-3 text-xs text-muted">
+              Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării. Pe un interval
+              ocupat te poți înscrie pe lista de așteptare.
             </p>
-          )}
-          {loadingAvailability ? (
-            <p className="py-6 text-center text-sm text-muted">Se încarcă disponibilitatea…</p>
-          ) : !availabilityError && days.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted">Nu există intervale publicate pentru această săptămână.</p>
-          ) : (
-            <TimeGrid
-              days={days}
-              timezone={timezone}
-              selectedStartTime={currentSelection?.slot.startTime ?? null}
-              onSelect={(date, slot) => setSelected({ facilityId: facility.id, date, slot })}
-              cellLabel={myWaitlistLabel}
-            />
-          )}
+          </section>
 
-          <TimeGridLegend />
-          <p className="mt-3 text-xs text-muted">
-            Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării. Pe un interval
-            ocupat te poți înscrie pe lista de așteptare.
-          </p>
-        </section>
+          {/* Evaluările altor utilizatori (media și comentariile), sub calendar. */}
+          <FacilityReviews facilityId={facility.id} />
+        </div>
 
         <aside className="flex flex-col gap-4">
           {currentSelection?.slot.status === "booked" ? (

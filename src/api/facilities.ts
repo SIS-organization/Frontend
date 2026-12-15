@@ -44,6 +44,8 @@ export type Facility = {
   pricing?: FacilityPricing;
   /** Câte rezervări simultane acceptă facilitatea (ex. 4 culoare la bazin). */
   capacity?: number;
+  /** Media evaluărilor (o zecimală) și numărul lor; `average` lipsește fără evaluări. */
+  rating?: { average: number | null; count: number };
 };
 
 export type FacilityPricing = {

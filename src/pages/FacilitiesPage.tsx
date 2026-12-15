@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Badge from "../components/common/Badge";
+import { Stars } from "../components/rating/Stars";
+import { formatAverage } from "../api/ratings";
 import { getFacilities, type AmenityCode, type Facility, type SportCode } from "../api/facilities";
 import { useBookings } from "../context/useBookings";
 import { formatDate, hourLabel, toISO } from "../utils/dates";
@@ -213,6 +215,13 @@ export default function FacilitiesPage() {
                     />
                   </div>
                   <h2 className="text-lg font-semibold">{facility.name}</h2>
+                  {facility.rating && facility.rating.average !== null && facility.rating.count > 0 && (
+                    <p className="mt-0.5 flex items-center gap-1.5 text-sm text-muted">
+                      <Stars value={facility.rating.average} size="size-3.5" />
+                      <span className="font-semibold text-heading">{formatAverage(facility.rating.average)}</span>
+                      <span>({facility.rating.count})</span>
+                    </p>
+                  )}
                   {facility.description && <p className="mt-1 text-sm text-muted">{facility.description}</p>}
                   <div className="my-3 flex flex-wrap gap-1">
                     {facility.amenities.map((item) => <Badge key={item.code} text={item.label} />)}

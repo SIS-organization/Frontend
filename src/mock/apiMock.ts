@@ -229,6 +229,7 @@ function toFacilityResponse(source: StoredFacility, date: string): Facility {
       : null,
     pricing: { currency: "RON", fullPrice: source.fullPrice, reducedPrice: source.reducedPrice },
     capacity: source.capacity,
+    rating: ratingSummary(source.id),
   };
 }
 
@@ -326,6 +327,8 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
   if (path.startsWith("/notifications")) return mockNotificationsHandler(path, method, body);
   if (path.startsWith("/bookings/quick-cancel/")) return mockQuickCancel(path, method);
   if (path === "/users/me/notification-preferences") return mockNotificationPreferences(method, body);
+  const ratingResult = mockRatingsHandler(path, method, body);
+  if (ratingResult !== undefined) return ratingResult;
 
   if (path === "/rules" && method === "GET") {
     return { success: true, data: RULES };
@@ -1036,4 +1039,92 @@ function demoReceiptPdf(payment: ReturnType<typeof getPayment>): Uint8Array<Arra
   pdf += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(pdf);
+}
+
+
+// ---------- Evaluările (doar în modul mock) ----------
+// Evaluările altor utilizatori (fără autori) și ale utilizatorului demo, legate de rezervările
+// lui încheiate. Regulile ca în backend: doar rezervări încheiate și neanulate, nota 1–5,
+// comentariu de cel mult 500 de caractere.
+
+type MockReview = { facilityId: string; bookingId: string | null; score: number; comment: string | null; createdAt: string; updatedAt: string };
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+const mockReviews: MockReview[] = [
+  { facilityId: facilityIds[1], bookingId: null, score: 5, comment: "Gazon bine întreținut, vestiare curate.", createdAt: daysAgo(2), updatedAt: daysAgo(2) },
+  { facilityId: facilityIds[1], bookingId: null, score: 4, comment: "Nocturna e bună, dar ar trebui mai multe mingi.", createdAt: daysAgo(9), updatedAt: daysAgo(9) },
+  { facilityId: facilityIds[2], bookingId: null, score: 4, comment: null, createdAt: daysAgo(4), updatedAt: daysAgo(4) },
+  { facilityId: facilityIds[3], bookingId: null, score: 5, comment: "Apa la temperatură perfectă.", createdAt: daysAgo(6), updatedAt: daysAgo(6) },
+  { facilityId: facilityIds[3], bookingId: null, score: 3, comment: "Aglomerat seara.", createdAt: daysAgo(12), updatedAt: daysAgo(12) },
+];
+
+function ratingSummary(facilityId: string) {
+  const scores = mockReviews.filter((r) => r.facilityId === facilityId).map((r) => r.score);
+  if (scores.length === 0) return { average: null, count: 0 };
+  return { average: Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10, count: scores.length };
+}
+
+function ratingJson(review: MockReview) {
+  return {
+    bookingId: review.bookingId,
+    facilityId: review.facilityId,
+    score: review.score,
+    comment: review.comment,
+    createdAt: review.createdAt,
+    updatedAt: review.updatedAt,
+  };
+}
+
+function mockRatingsHandler(path: string, method: string, body?: unknown): unknown {
+  const facilityMatch = path.match(/^\/facilities\/([^/?]+)\/ratings(?:\?(.*))?$/);
+  if (facilityMatch && method === "GET") {
+    const facilityId = findFacility(decodeURIComponent(facilityMatch[1])).id;
+    const query = new URLSearchParams(facilityMatch[2] ?? "");
+    const page = Math.max(1, Number(query.get("page") ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize") ?? 20)));
+    const items = mockReviews
+      .filter((r) => r.facilityId === facilityId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {
+      success: true,
+      data: {
+        summary: ratingSummary(facilityId),
+        page,
+        pageSize,
+        totalItems: items.length,
+        totalPages: Math.ceil(items.length / pageSize),
+        items: items.slice((page - 1) * pageSize, page * pageSize).map((r) => ({ score: r.score, comment: r.comment, createdAt: r.createdAt })),
+      },
+    };
+  }
+
+  const bookingMatch = path.match(/^\/bookings\/([^/?]+)\/rating$/);
+  if (!bookingMatch) return undefined;
+  const booking = mockBookings.find((b) => b.id === decodeURIComponent(bookingMatch[1]));
+  if (!booking) throw new ApiError("Rezervarea nu există.", 404, "NOT_FOUND");
+  const existing = mockReviews.find((r) => r.bookingId === booking.id);
+  if (method === "GET") {
+    if (!existing) throw new ApiError("Rezervarea nu are încă o evaluare.", 404, "RATING_NOT_FOUND");
+    return { success: true, data: ratingJson(existing) };
+  }
+  if (method === "DELETE") {
+    if (!existing) throw new ApiError("Rezervarea nu are încă o evaluare.", 404, "RATING_NOT_FOUND");
+    mockReviews.splice(mockReviews.indexOf(existing), 1);
+    return { success: true, data: undefined };
+  }
+  if (method === "PUT") {
+    if (booking.status === "cancelled") throw new ApiError("Rezervarea a fost anulată, deci nu poate fi evaluată.", 409, "BOOKING_CANCELLED");
+    if (Date.parse(booking.endTime) > Date.now()) {
+      throw new ApiError("Poți evalua facilitatea după ce rezervarea s-a încheiat.", 409, "BOOKING_NOT_FINISHED");
+    }
+    const payload = (body ?? {}) as { score?: unknown; comment?: unknown };
+    const score = Number(payload.score);
+    if (!Number.isInteger(score) || score < 1 || score > 5) throw new ApiError("Nota trebuie să fie între 1 și 5.", 400, "VALIDATION_ERROR");
+    const comment = typeof payload.comment === "string" ? payload.comment.trim().slice(0, 500) || null : null;
+    const now = new Date().toISOString();
+    if (existing) Object.assign(existing, { score, comment, updatedAt: now });
+    else mockReviews.push({ facilityId: booking.facility.id, bookingId: booking.id, score, comment, createdAt: now, updatedAt: now });
+    return { success: true, data: ratingJson(existing ?? mockReviews[mockReviews.length - 1]) };
+  }
+  return undefined;
 }
