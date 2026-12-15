@@ -6,6 +6,7 @@ import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon }
 import BookingDetailsDialog from "../components/booking/BookingDetailsDialog";
 import CancelBookingDialog from "../components/booking/CancelBookingDialog";
 import PayBookingDialog from "../components/booking/PayBookingDialog";
+import RescheduleDialog from "../components/booking/RescheduleDialog";
 import QuotaCard from "../components/booking/QuotaCard";
 import WaitlistCard from "../components/booking/WaitlistCard";
 import { CheckCircleIcon, CheckIcon, DoorOpenIcon } from "../components/common/AppIcons";
@@ -150,6 +151,18 @@ export default function MyBookingsPage() {
   };
   // Rezervarea neplătită pentru care e deschisă fereastra de plată.
   const [toPay, setToPay] = useState<Booking | null>(null);
+  // Rezervarea pentru care e deschisă fereastra „Mută rezervarea”.
+  const [toMove, setToMove] = useState<Booking | null>(null);
+  /**
+   * Se poate muta o rezervare confirmată (nu una care așteaptă plata), cu cel puțin
+   * 2 ore până la început – aceeași regulă ca pe server (MODIFICATION_WINDOW_EXPIRED).
+   */
+  const canMove = (b: Booking) =>
+    b.status === "upcoming" && !b.awaitingPayment && b.source?.status === "confirmed" && canCancelBooking(b, now);
+  const openMoveDialog = (b: Booking) => {
+    setActionResult(null);
+    setToMove(b);
+  };
 
   const upcoming = bookings
     .filter((b) => b.status === "upcoming")
@@ -393,6 +406,15 @@ export default function MyBookingsPage() {
                             {releasingId === featured.id ? "Se eliberează…" : "Eliberează anticipat"}
                           </button>
                         )}
+                        {canMove(featured) && (
+                          <button
+                            type="button"
+                            onClick={() => openMoveDialog(featured)}
+                            className="h-9 rounded-lg border border-black/10 bg-white px-3.5 text-[13px] font-semibold text-heading hover:bg-bg"
+                          >
+                            Mută rezervarea
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openCancelDialog(featured)}
@@ -458,6 +480,15 @@ export default function MyBookingsPage() {
                       Detalii
                       <ArrowUpRightIcon className="size-3" />
                     </button>
+                    {canMove(b) && (
+                      <button
+                        type="button"
+                        onClick={() => openMoveDialog(b)}
+                        className="text-[13px] font-semibold text-heading hover:underline"
+                      >
+                        Mută
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openCancelDialog(b)}
@@ -529,6 +560,8 @@ export default function MyBookingsPage() {
             : undefined
         }
       />
+
+      <RescheduleDialog booking={toMove} onClose={() => setToMove(null)} onMoved={(text) => setActionResult({ text })} />
 
       <PayBookingDialog
         booking={toPay?.source ?? null}

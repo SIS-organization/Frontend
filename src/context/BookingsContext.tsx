@@ -4,6 +4,7 @@ import {
   getMyBookings,
   getUserQuota,
   releaseEarly as releaseEarlyRequest,
+  rescheduleBooking as rescheduleBookingRequest,
   type BookingResponse,
   type UserQuota,
 } from "../api/bookings";
@@ -171,6 +172,13 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
     );
   };
 
+  /** Mută rezervarea în alt interval; rezervarea mutată îi ia locul în listă. */
+  const rescheduleBooking = async (id: string, slot: { startTime: string; endTime: string }) => {
+    const booking = await rescheduleBookingRequest(id, slot);
+    setBookings((current) => current.map((item) => (item.id === id ? toLocalBooking(booking) : item)));
+    return booking;
+  };
+
   const leaveWaitlist = async (id: string) => {
     await leaveWaitlistRequest(id);
     setWaitlist((current) => current.filter((entry) => entry.id !== id));
@@ -222,6 +230,7 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
           addBooking,
           cancelBooking,
           releaseEarly,
+          rescheduleBooking,
           quota,
           quotaError,
           bookingsError,

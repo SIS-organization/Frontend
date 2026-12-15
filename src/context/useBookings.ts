@@ -9,6 +9,8 @@ export type BookingsContextValue = {
   addBooking: (booking: BookingResponse) => void;
   cancelBooking: (id: string) => Promise<{ quotaRefunded: boolean }>;
   releaseEarly: (id: string) => Promise<void>;
+  /** Mută rezervarea în alt interval liber al aceleiași facilități (PATCH /bookings/{id}). */
+  rescheduleBooking: (id: string, slot: { startTime: string; endTime: string }) => Promise<BookingResponse>;
   quota: UserQuota | null;
   quotaError: boolean;
   bookingsError: boolean;

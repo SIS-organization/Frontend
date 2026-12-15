@@ -149,3 +149,13 @@ export async function getQuickCancel(token: string): Promise<QuickCancelInfo> {
 export async function confirmQuickCancel(token: string): Promise<CancelBookingResult> {
   return apiRequest<CancelBookingResult>(`/bookings/quick-cancel/${encodeURIComponent(token)}`, "POST");
 }
+
+/**
+ * Mută rezervarea în alt interval al aceleiași facilități (PATCH /bookings/{id}).
+ * Rezervarea își păstrează codul, prețul, plata și cota; ora veche se eliberează
+ * (o primește lista de așteptare). Erori: 422 MODIFICATION_WINDOW_EXPIRED (sub 2 ore),
+ * 409 pentru un interval ocupat / blocat, 409 INVALID_BOOKING_STATE (rezervare inactivă).
+ */
+export async function rescheduleBooking(id: string, slot: { startTime: string; endTime: string }): Promise<BookingResponse> {
+  return apiRequest<BookingResponse>(`/bookings/${encodeURIComponent(id)}`, "PATCH", slot);
+}

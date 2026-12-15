@@ -34,7 +34,7 @@ export default function Modal({ open, title, onClose, children, size = "md" }: P
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className={`max-h-[calc(100dvh-2rem)] w-full ${size === "lg" ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-xl bg-white p-5 shadow-xl`}
+        className={`max-h-[calc(100dvh-2rem)] w-full ${size === "lg" ? "max-w-3xl" : "max-w-md"} overflow-y-auto rounded-xl bg-white p-5 shadow-xl`}
       >
         <h2 id="modal-title" className="text-lg font-semibold">{title}</h2>
         <div className="mt-4">{children}</div>

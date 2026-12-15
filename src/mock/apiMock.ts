@@ -453,6 +453,27 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
     return { success: true, data: booking };
   }
 
+  // PATCH /bookings/{id}: mutarea într-un interval liber al aceleiași facilități (cu cel puțin 2 ore înainte).
+  const moveMatch = path.match(/^\/bookings\/([^/?]+)$/);
+  if (moveMatch && method === "PATCH") {
+    const booking = mockBookings.find((item) => item.id === decodeURIComponent(moveMatch[1]));
+    if (!booking) throw new ApiError("Rezervarea nu există.", 404, "NOT_FOUND");
+    if (booking.status !== "confirmed") throw new ApiError("Rezervarea nu mai este activă.", 409, "INVALID_BOOKING_STATE");
+    if (Date.parse(booking.startTime) - Date.now() < 2 * 3_600_000) {
+      throw new ApiError("Rezervarea nu mai poate fi modificată cu mai puțin de 2 ore înainte.", 422, "MODIFICATION_WINDOW_EXPIRED");
+    }
+    const payload = (body ?? {}) as { startTime?: string; endTime?: string };
+    const slot = slotsForDate(booking.facility.id, String(payload.startTime ?? "").slice(0, 10)).find(
+      (item) => Date.parse(item.startTime) === Date.parse(String(payload.startTime)),
+    );
+    if (!slot || slot.status !== "free" || slot.bookable === false) {
+      throw new ApiError("Intervalul nu mai este disponibil. Alege altă oră.", 409, "SLOT_ALREADY_BOOKED");
+    }
+    const moved = { ...booking, startTime: slot.startTime, endTime: slot.endTime, updatedAt: new Date().toISOString() };
+    mockBookings.splice(mockBookings.indexOf(booking), 1, moved);
+    return { success: true, data: moved };
+  }
+
   const cancelMatch = path.match(/^\/bookings\/([^/]+)\/cancel$/);
   if (cancelMatch && method === "POST") {
     const booking = mockBookings.find((item) => item.id === cancelMatch[1]);
