@@ -1,7 +1,8 @@
 // Mock pentru rutele /admin/* din contract:
 //   GET  /admin/schedule, GET /admin/bookings, GET /admin/bookings/{bookingId}
 //   POST /admin/bookings/{bookingId}/cancel (rambursează integral plata încasată)
-//   GET /admin/payments/{paymentId}, POST /admin/payments/{paymentId}/refund
+//   GET /admin/payments, GET /admin/payments/export (CSV), GET /admin/payments/{paymentId},
+//   POST /admin/payments/{paymentId}/refund
 //   GET / PUT /admin/me/preferences (preferințele contului de administrator)
 //   GET /notifications[/unread-count], PATCH /notifications/{id}, POST /notifications/read-all (clopoțelul)
 //   GET /admin/facility-reports[/{id}], PATCH /admin/facility-reports/{id}, GET /facility-reports/{id}/photo
@@ -1396,9 +1397,21 @@ function reportSummary(query: URLSearchParams, facilityId: string | null) {
 
   const now = Date.now();
   const counts = new Map<string, { upcoming: number; completed: number; cancelled: number }>();
+  // Încasările (ca pe server, aproximativ): plățile încasate și rambursările rezervărilor din perioadă.
+  const money = new Map<string, { collected: number; refunded: number }>();
+  let reducedPriceBookings = 0;
+  let fullPriceBookings = 0;
   for (let d = from; d <= to; d = addDays(d, 1)) {
     for (const b of bookingsOn(d)) {
       if (facilityId && b.facility.id !== facilityId) continue;
+      if (b.price > 0 && paymentPaidAt(b)) {
+        const m = money.get(b.facility.id) ?? { collected: 0, refunded: 0 };
+        m.collected += b.price;
+        if (b.refund) m.refunded += b.refund.amount;
+        money.set(b.facility.id, m);
+        if (b.priceTier === "reduced") reducedPriceBookings += 1;
+        else fullPriceBookings += 1;
+      }
       const row = counts.get(b.facility.id) ?? { upcoming: 0, completed: 0, cancelled: 0 };
       if (b.status === "cancelled") row.cancelled += 1;
       else if (b.status === "rejected") continue;
@@ -1412,8 +1425,17 @@ function reportSummary(query: URLSearchParams, facilityId: string | null) {
     .filter((id) => !facilityId || id === facilityId)
     .map((id) => {
       const c = counts.get(id) ?? { upcoming: 0, completed: 0, cancelled: 0 };
-      return { facilityId: id, facilityName: facilityName(id), ...c, total: c.upcoming + c.completed + c.cancelled };
+      const m = money.get(id) ?? { collected: 0, refunded: 0 };
+      return {
+        facilityId: id,
+        facilityName: facilityName(id),
+        ...c,
+        total: c.upcoming + c.completed + c.cancelled,
+        revenue: lei(m.collected - m.refunded),
+      };
     });
+  const collected = [...money.values()].reduce((t, m) => t + m.collected, 0);
+  const refunded = [...money.values()].reduce((t, m) => t + m.refunded, 0);
   const closures = [...incidents.values()].filter(
     (i) => (!facilityId || i.facilityId === facilityId) && i.start.slice(0, 10) >= from && i.start.slice(0, 10) <= to,
   );
@@ -1432,6 +1454,13 @@ function reportSummary(query: URLSearchParams, facilityId: string | null) {
       bookingsCancelled: closures.reduce((t, i) => t + i.affectedBookings, 0),
       quotasRefunded: closures.reduce((t, i) => t + i.quotasRefunded, 0),
       usersNotified: closures.reduce((t, i) => t + i.notifiedUsers, 0),
+    },
+    revenue: {
+      collected: lei(collected),
+      refunded: lei(refunded),
+      net: lei(collected - refunded),
+      reducedPriceBookings,
+      fullPriceBookings,
     },
     note: "Date agregate, fără informații personale.",
   };
@@ -2748,6 +2777,116 @@ function paymentDetails(paymentId: string) {
   };
 }
 
+/** Stările plății acceptate de filtrul listei. */
+const PAYMENT_STATES: readonly PaymentState[] = ["pending", "succeeded", "failed", "expired", "cancelled", "refunded"];
+
+/**
+ * Plățile create în perioadă (ca pe server: `from` / `to` = ziua creării), cu starea,
+ * facilitatea și căutarea după nume, cod de rezervare sau chitanță. Plata se creează odată
+ * cu rezervarea (cu câteva zile înainte de interval), deci parcurgem și zilele următoare.
+ */
+function paymentsIn(query: URLSearchParams, facilityId: string | null) {
+  const today = new Date().toISOString().slice(0, 10);
+  const from = query.get("from") ?? addDays(today, -30);
+  const to = query.get("to") ?? today;
+  if (!validDate(from) || !validDate(to)) fail(400, "VALIDATION_ERROR", "Datele from și to au forma YYYY-MM-DD.");
+  if (to < from) fail(400, "VALIDATION_ERROR", "Data `to` nu poate fi înaintea datei `from`.");
+  const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
+  if (days > 366) fail(400, "VALIDATION_ERROR", "Perioada poate avea cel mult 366 de zile.");
+  const rawStatus = query.get("status");
+  const status = rawStatus ? PAYMENT_STATES.find((st) => st === rawStatus) : null;
+  if (rawStatus && !status) fail(400, "VALIDATION_ERROR", "Stare necunoscută.");
+  const q = (query.get("q") ?? "").trim().toLowerCase();
+  if (q.length > 100) fail(400, "VALIDATION_ERROR", "Textul căutat este prea lung.");
+
+  const items: ReturnType<typeof paymentDetails>[] = [];
+  // Rezervările de până la 31 de zile după perioadă pot avea plata creată în perioadă.
+  // (mock-ul generează rezervări doar până la 14 zile de azi, deci nu căutăm mai departe).
+  const horizon = addDays(today, 14);
+  const lastDay = [addDays(to, 31), horizon].sort()[0] > to ? [addDays(to, 31), horizon].sort()[0] : to;
+  for (let d = from; d <= lastDay; d = addDays(d, 1)) {
+    for (const b of bookingsOn(d)) {
+      if (b.price <= 0) continue;
+      if (facilityId && b.facility.id !== facilityId) continue;
+      const created = bookingCreatedAt(b).slice(0, 10);
+      if (created < from || created > to) continue;
+      const payment = paymentDetails(`pay-${b.id}`);
+      if (status && payment.status !== status) continue;
+      if (q && ![b.user.name, b.code, payment.receiptNumber ?? ""].some((t) => t.toLowerCase().includes(q))) continue;
+      items.push(payment);
+    }
+  }
+  items.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+  return items;
+}
+
+/** GET /admin/payments — o pagină de plăți, cu totalurile (încasat, rambursat, net) pentru filtre. */
+function listPayments(query: URLSearchParams, facilityId: string | null) {
+  const page = Number(query.get("page") ?? 1);
+  const pageSize = Number(query.get("pageSize") ?? 20);
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    fail(400, "VALIDATION_ERROR", "Paginare invalidă.");
+  }
+  const all = paymentsIn(query, facilityId);
+  const collected = all.filter((p) => p.paidAt).reduce((t, p) => t + p.amount.amount, 0);
+  const refunded = all.reduce((t, p) => t + (p.refundedAmount?.amount ?? 0), 0);
+  const withoutHistory = all.slice((page - 1) * pageSize, page * pageSize).map(({ history, ...payment }) => {
+    void history;
+    return payment;
+  });
+  return {
+    items: withoutHistory,
+    totals: { collected: lei(collected), refunded: lei(refunded), net: lei(collected - refunded) },
+    page,
+    pageSize,
+    totalItems: all.length,
+    totalPages: Math.max(1, Math.ceil(all.length / pageSize)),
+  };
+}
+
+/** GET /admin/payments/export — plățile perioadei ca CSV (ca pe server; `pdf` / `xlsx` → 400). */
+function exportPayments(query: URLSearchParams, facilityId: string | null) {
+  const format = query.get("format");
+  if (format !== "csv" && format !== "pdf" && format !== "xlsx") fail(400, "VALIDATION_ERROR", "Format necunoscut.");
+  if (!query.get("from") || !query.get("to")) fail(400, "VALIDATION_ERROR", "Parametrii from și to sunt obligatorii.");
+  // Fișierele PDF și XLSX le generează backend-ul real; mock-ul produce doar CSV.
+  if (format !== "csv") fail(400, "VALIDATION_ERROR", "Fără backend se poate descărca doar CSV; PDF și XLSX vin de la server.");
+  const filtered = new URLSearchParams(query);
+  filtered.delete("q");
+  const all = paymentsIn(filtered, facilityId);
+  const row = (cells: unknown[]) => cells.map(csvCell).join(";");
+  const amount = (value: number) => value.toFixed(2).replace(".", ",");
+  const collected = all.filter((p) => p.paidAt).reduce((t, p) => t + p.amount.amount, 0);
+  const refunded = all.reduce((t, p) => t + (p.refundedAmount?.amount ?? 0), 0);
+  const lines = [
+    row(["Creată", "Rezervare", "Titular", "Facilitate", "Interval", "Tarif", "Sumă (lei)", "Stare", "Încasată", "Rambursat (lei)", "Chitanță"]),
+    ...all.map((p) =>
+      row([
+        p.createdAt,
+        p.bookingCode,
+        p.user.name,
+        p.facility.name,
+        `${p.slot.startTime} – ${p.slot.endTime}`,
+        p.priceTier === "reduced" ? "preț redus" : "preț întreg",
+        amount(p.amount.amount),
+        p.status,
+        p.paidAt ?? "",
+        p.refundedAmount ? amount(p.refundedAmount.amount) : "",
+        p.receiptNumber ?? "",
+      ]),
+    ),
+    "",
+    row(["Încasat", amount(collected)]),
+    row(["Rambursat", amount(refunded)]),
+    row(["Net", amount(collected - refunded)]),
+  ];
+  return {
+    content: `\uFEFF${lines.join("\r\n")}`,
+    filename: `plati-${query.get("from")}-${query.get("to")}.csv`,
+    type: "text/csv;charset=utf-8",
+  };
+}
+
 /** POST /admin/payments/{paymentId}/refund — rambursare integrală, fără anularea rezervării. */
 function refundPayment(paymentId: string, raw: unknown) {
   const b = bookingForPayment(paymentId);
@@ -3145,6 +3284,9 @@ export function adminMockHandler(path: string, method: HttpMethod, token: string
   const photoRoute = /^\/facility-reports\/([A-Za-z0-9_-]{1,64})\/photo$/.exec(route);
   if (photoRoute && method === "GET") return reportPhoto(photoRoute[1]);
 
+  // Lista și exportul plăților (înaintea rutei cu id, ca „export” să nu fie luat drept id).
+  if (route === "/admin/payments" && method === "GET") return listPayments(query, facilityId);
+  if (route === "/admin/payments/export" && method === "GET") return exportPayments(query, facilityId);
   // /admin/payments/{paymentId}[/refund]: id-ul trebuie să aibă forma permisă.
   const paymentRoute = /^\/admin\/payments\/([A-Za-z0-9_-]{1,64})(\/refund)?$/.exec(route);
   if (paymentRoute) {

@@ -10,6 +10,7 @@ import AdminFacilityReportsPage from "./pages/AdminFacilityReportsPage";
 import AdminHelpPage from "./pages/AdminHelpPage";
 import AdminIncidentPage from "./pages/AdminIncidentPage";
 import AdminJournalPage from "./pages/AdminJournalPage";
+import AdminPaymentsPage from "./pages/AdminPaymentsPage";
 import AdminReportsPage from "./pages/AdminReportsPage";
 import AdminSchedulePage from "./pages/AdminSchedulePage";
 import AdminUserProfilePage from "./pages/AdminUserProfilePage";
@@ -34,6 +35,8 @@ import AdminUsersPage from "./pages/AdminUsersPage";
 //   /admin/sesizari                → sesizările utilizatorilor (file pe stări, răspuns, schimbarea stării)
 // Secțiunea „Rezervări”:
 //   /admin/rezervari               → lista rezervărilor (file, căutare, filtre)
+// Secțiunea „Plăți”:
+//   /admin/plati                   → toate plățile (totaluri, căutare, filtre, export, rambursare)
 // Secțiunea „Utilizatori”:
 //   /admin/utilizatori             → directorul comunității (totaluri, căutare, filtre)
 //   /admin/utilizatori/:userId     → „Profil utilizator” (profil, acces, rezervări recente)
@@ -57,6 +60,7 @@ export default function AdminApp() {
         <Route path="facilitati" element={<AdminFacilitiesPage />} />
         <Route path="sesizari" element={<AdminFacilityReportsPage />} />
         <Route path="rezervari" element={<AdminBookingsPage />} />
+        <Route path="plati" element={<AdminPaymentsPage />} />
         <Route path="utilizatori" element={<AdminUsersPage />} />
         <Route path="utilizatori/:userId" element={<AdminUserProfilePage />} />
         <Route path="rapoarte" element={<AdminReportsPage />} />

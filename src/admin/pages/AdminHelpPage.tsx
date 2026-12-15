@@ -36,6 +36,11 @@ const WHERE: { title: string; path: string; description: string }[] = [
     description: "Preia problemele semnalate de utilizatori, răspunde autorului și marchează-le rezolvate.",
   },
   { title: "Rezervări", path: "rezervari", description: "Consultă programările viitoare, istoricul, anulările și lista de așteptare." },
+  {
+    title: "Plăți",
+    path: "plati",
+    description: "Vezi toate plățile cu totalurile încasate și rambursate, deschide o plată pentru rambursare și exportă luna.",
+  },
   { title: "Utilizatori", path: "utilizatori", description: "Verifică identitatea, eligibilitatea și rezervările asociate." },
   {
     title: "Rapoarte",

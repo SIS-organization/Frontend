@@ -5,6 +5,7 @@ import {
   ChartIcon,
   CircleHelpIcon,
   ClipboardListIcon,
+  CreditCardIcon,
   MessageWarningIcon,
   UsersIcon,
 } from "./AdminIcons";
@@ -33,6 +34,8 @@ export const adminSections: AdminSection[] = [
   // Nu e în Figma: sesizările utilizatorilor despre facilități (KAN-109).
   { path: "sesizari", label: "Sesizări", Icon: MessageWarningIcon, ready: true },
   { path: "rezervari", label: "Rezervări", Icon: ClipboardListIcon, ready: true },
+  // Nu e în Figma: toate plățile, cu totalurile și exportul (GET /admin/payments).
+  { path: "plati", label: "Plăți", Icon: CreditCardIcon, ready: true },
   { path: "utilizatori", label: "Utilizatori", Icon: UsersIcon, ready: true },
   { path: "rapoarte", label: "Rapoarte", Icon: ChartIcon, ready: true },
   { path: "jurnal", label: "Jurnal și notificări", Icon: ClipboardListIcon, ready: true },

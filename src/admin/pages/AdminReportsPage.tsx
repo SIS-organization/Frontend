@@ -28,6 +28,7 @@ import {
 import { Card, Select, primaryButton, secondaryButton } from "../components/ActivityForm";
 import MonthlyReportSection from "../components/MonthlyReportSection";
 import OccupancySection from "../components/OccupancySection";
+import { lei } from "../bookingText";
 import { saveFile } from "../download";
 import { shiftDate, todayInBucharest } from "../time";
 
@@ -230,6 +231,38 @@ export default function AdminReportsPage() {
           ))}
         </div>
 
+        {/* Încasările perioadei: plățile încasate, rambursările și netul. */}
+        {report && (
+          <Card className="flex flex-col gap-4 p-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-lg text-heading">Încasări</h2>
+              <p className="text-xs text-muted">
+                Plățile după data încasării, rambursările după data rambursării · {periodLabel(month)}
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="flex flex-col gap-1 rounded-lg bg-bg px-4 py-3">
+                <p className="text-xs text-muted">Încasat</p>
+                <p className="text-[24px] leading-none text-heading">{lei(report.revenue.collected)}</p>
+              </div>
+              <div className="flex flex-col gap-1 rounded-lg bg-bg px-4 py-3">
+                <p className="text-xs text-muted">Rambursat</p>
+                <p className="text-[24px] leading-none text-[#ac443c]">
+                  {report.revenue.refunded > 0 ? `− ${lei(report.revenue.refunded)}` : lei(0)}
+                </p>
+              </div>
+              <div className="flex flex-col gap-1 rounded-lg bg-[#e7f2ef] px-4 py-3">
+                <p className="text-xs text-primary">Net</p>
+                <p className="text-[24px] leading-none font-semibold text-primary">{lei(report.revenue.net)}</p>
+              </div>
+            </div>
+            <p className="text-xs text-muted">
+              {report.revenue.reducedPriceBookings} {report.revenue.reducedPriceBookings === 1 ? "plată" : "plăți"} la preț
+              redus · {report.revenue.fullPriceBookings} la preț întreg
+            </p>
+          </Card>
+        )}
+
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Distribuția pe facilități (barele sunt relative la facilitatea cu cele mai multe rezervări). */}
           <Card className="flex flex-col gap-3 p-5">
@@ -277,7 +310,7 @@ export default function AdminReportsPage() {
 
         {/* Tabelul pe facilități. */}
         <Card className="overflow-x-auto p-5">
-          <table className="w-full min-w-[560px] border-collapse">
+          <table className="w-full min-w-[680px] border-collapse">
             <thead>
               <tr className="bg-bg">
                 <th className={th}>Facilitate</th>
@@ -285,6 +318,7 @@ export default function AdminReportsPage() {
                 <th className={th}>Finalizate</th>
                 <th className={th}>Anulate</th>
                 <th className={th}>Total</th>
+                <th className={th}>Încasări (net)</th>
               </tr>
             </thead>
             <tbody>
@@ -295,6 +329,7 @@ export default function AdminReportsPage() {
                   <td className={td}>{row.completed}</td>
                   <td className={td}>{row.cancelled}</td>
                   <td className={`${td} text-primary`}>{row.total}</td>
+                  <td className={`${td} whitespace-nowrap`}>{lei(row.revenue)}</td>
                 </tr>
               ))}
             </tbody>

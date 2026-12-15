@@ -1602,6 +1602,21 @@ export type ReportFacilityRow = {
   completed: number;
   cancelled: number;
   total: number;
+  /** Încasat net la facilitate în perioadă (încasat − rambursat), în lei. */
+  revenue: number;
+};
+
+/**
+ * Încasările perioadei (`summary.revenue`): plățile încasate (după data plății) și
+ * rambursările încheiate (după data rambursării), în lei.
+ */
+export type ReportRevenue = {
+  collected: number;
+  refunded: number;
+  net: number;
+  /** Câte plăți încasate au fost la preț redus, respectiv la preț întreg. */
+  reducedPriceBookings: number;
+  fullPriceBookings: number;
 };
 
 /** Raportul de activitate (`ReportSummary` din contract): doar numere agregate. */
@@ -1611,8 +1626,18 @@ export type ReportSummary = {
   totals: { registered: number; upcomingConfirmed: number; completed: number; cancelled: number };
   byFacility: ReportFacilityRow[];
   maintenance: { closures: number; bookingsCancelled: number; quotasRefunded: number; usersNotified: number };
+  revenue: ReportRevenue;
   note: string | null;
 };
+
+/**
+ * O sumă din raport: rambursările pot depăși încasările perioadei (o plată din luna
+ * trecută rambursată acum), deci netul poate fi negativ. Altfel 0.
+ */
+function reportMoney(value: unknown): number {
+  const amount = isObject(value) ? value.amount : null;
+  return typeof amount === "number" && Number.isFinite(amount) && Math.abs(amount) <= 100_000_000 ? amount : 0;
+}
 
 /** Filtrele raportului: perioada (obligatorie) și, opțional, o facilitate. */
 export type ReportQuery = { from: string; to: string; facilityId: string | null };
@@ -1654,9 +1679,11 @@ export async function getReportSummary(params: ReportQuery, signal?: AbortSignal
         completed: reportCount(item.completed),
         cancelled: reportCount(item.cancelled),
         total: reportCount(item.total),
+        revenue: reportMoney(item.revenue),
       },
     ];
   });
+  const revenue = isObject(raw.revenue) ? raw.revenue : {};
   return {
     from: params.from,
     to: params.to,
@@ -1672,6 +1699,13 @@ export async function getReportSummary(params: ReportQuery, signal?: AbortSignal
       bookingsCancelled: reportCount(maintenance.bookingsCancelled),
       quotasRefunded: reportCount(maintenance.quotasRefunded),
       usersNotified: reportCount(maintenance.usersNotified),
+    },
+    revenue: {
+      collected: reportMoney(revenue.collected),
+      refunded: reportMoney(revenue.refunded),
+      net: reportMoney(revenue.net),
+      reducedPriceBookings: reportCount(revenue.reducedPriceBookings),
+      fullPriceBookings: reportCount(revenue.fullPriceBookings),
     },
     note: text(raw.note),
   };
@@ -2369,6 +2403,93 @@ export async function getAdminPayment(id: string, signal?: AbortSignal): Promise
   );
   if (!payment) throw new Error("Răspuns invalid pentru plată.");
   return payment;
+}
+
+// ---------------------------------------------------------------------------
+// Lista plăților — GET /admin/payments și GET /admin/payments/export
+// ---------------------------------------------------------------------------
+
+/** Filtrele listei de plăți; `from` / `to` = ziua creării plății. */
+export type PaymentsQuery = {
+  q?: string;
+  status?: PaymentStatus | null;
+  facilityId?: string | null;
+  from?: string | null;
+  to?: string | null;
+  page: number;
+  pageSize: number;
+};
+
+/** Încasat, rambursat și net pentru filtrele aplicate (toate paginile), în lei. */
+export type PaymentTotals = { collected: number; refunded: number; net: number };
+
+/** O pagină din lista plăților, cu totalurile de bani pentru filtre. */
+export type PaymentsPage = {
+  items: PaymentDetails[];
+  totals: PaymentTotals;
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+};
+
+/** O sumă din totaluri (≥ 0; altfel 0). */
+function totalMoney(value: unknown): number {
+  const amount = isObject(value) ? value.amount : null;
+  return typeof amount === "number" && Number.isFinite(amount) && amount >= 0 && amount <= 100_000_000 ? amount : 0;
+}
+
+/** Parametrii listei / exportului, verificați înainte de a ajunge în adresă. */
+function paymentParams(params: Omit<PaymentsQuery, "page" | "pageSize">): URLSearchParams {
+  const query = filterParams(params);
+  if (params.from && params.to && params.to < params.from) throw new Error("Interval de date invalid.");
+  if (params.status) {
+    if (!PAYMENT_STATUSES.includes(params.status)) throw new Error("Stare invalidă.");
+    query.set("status", params.status);
+  }
+  return query;
+}
+
+/**
+ * GET /admin/payments — plățile campusului, cele mai noi primele, cu căutare după nume,
+ * cod de rezervare (USV-…) sau număr de chitanță (CH-…).
+ */
+export async function getAdminPaymentsPage(params: PaymentsQuery, signal?: AbortSignal): Promise<PaymentsPage> {
+  if (!Number.isInteger(params.page) || params.page < 1) throw new Error("Pagină invalidă.");
+  const query = paymentParams(params);
+  query.set("page", String(params.page));
+  query.set("pageSize", String(params.pageSize));
+  const raw = await apiRequest<unknown>(`/admin/payments?${query.toString()}`, "GET", undefined, {}, { signal });
+  if (!isObject(raw)) throw new Error("Răspuns invalid pentru plăți.");
+  const totals = isObject(raw.totals) ? raw.totals : {};
+  return {
+    items: list(raw.items)
+      .map(parsePaymentDetails)
+      .filter((p): p is PaymentDetails => p !== null),
+    totals: { collected: totalMoney(totals.collected), refunded: totalMoney(totals.refunded), net: reportMoney(totals.net) },
+    page: count(raw.page) || params.page,
+    pageSize: count(raw.pageSize) || params.pageSize,
+    totalItems: count(raw.totalItems),
+    totalPages: Math.max(1, count(raw.totalPages)),
+  };
+}
+
+/** Formatele exportului de plăți (`format` la GET /admin/payments/export). */
+export type PaymentExportFormat = "csv" | "xlsx" | "pdf";
+
+/**
+ * GET /admin/payments/export — plățile create în perioadă (`from` și `to` obligatorii,
+ * cel mult un an), cu starea și facilitatea alese. Conține date personale.
+ */
+export async function exportPayments(
+  params: { from: string; to: string; status?: PaymentStatus | null; facilityId?: string | null },
+  format: PaymentExportFormat,
+) {
+  requireDate(params.from);
+  requireDate(params.to);
+  const query = paymentParams({ from: params.from, to: params.to, status: params.status, facilityId: params.facilityId });
+  query.set("format", format);
+  return apiDownload(`/admin/payments/export?${query.toString()}`);
 }
 
 /** Limitele motivului rambursării (3–300 de caractere, ca la anulare). */
