@@ -9,6 +9,7 @@ import {
   type TimeSlot,
   type UserNotification,
 } from "../api/notifications";
+import NotificationPreferencesDialog from "../components/notifications/NotificationPreferencesDialog";
 import { useBookings } from "../context/useBookings";
 import { notifyNotificationsChanged } from "../hooks/useUnreadNotifications";
 
@@ -17,6 +18,7 @@ import { notifyNotificationsChanged } from "../hooks/useUnreadNotifications";
 //   - „Acceptă oferta” / „Solicită mutarea” și „Refuz oferta” / „Păstrez ora” (lista de așteptare);
 //   - „Vezi rezervarea” (deschide detaliile în „Programările mele”);
 //   - „Nu mai poți ajunge? Eliberează locul” (pagina de anulare rapidă din reminder).
+// Butonul „Preferințe” deschide alegerea notificărilor care vin și pe e-mail.
 // Orice buton al unei notificări o marchează și citită.
 
 const TIMEZONE = "Europe/Bucharest";
@@ -104,6 +106,7 @@ export default function NotificationsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
 
   // Prima pagină a tabului: la schimbarea tabului și după fiecare acțiune (`version`).
   useEffect(() => {
@@ -259,15 +262,25 @@ export default function NotificationsPage() {
             Confirmări, remindere, oferte din lista de așteptare și anunțurile campusului, într-un singur loc.
           </p>
         </div>
-        <button
-          type="button"
-          disabled={unread === 0}
-          onClick={() => void readAll()}
-          className="inline-flex h-11 items-center rounded-lg border border-black/10 bg-white px-[18px] text-[13px] font-semibold text-heading hover:bg-bg disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Marchează toate ca citite
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setPreferencesOpen(true)}
+            className="inline-flex h-11 items-center rounded-lg border border-black/10 bg-white px-[18px] text-[13px] font-semibold text-heading hover:bg-bg"
+          >
+            Preferințe
+          </button>
+          <button
+            type="button"
+            disabled={unread === 0}
+            onClick={() => void readAll()}
+            className="inline-flex h-11 items-center rounded-lg border border-black/10 bg-white px-[18px] text-[13px] font-semibold text-heading hover:bg-bg disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Marchează toate ca citite
+          </button>
+        </div>
       </div>
+      <NotificationPreferencesDialog open={preferencesOpen} onClose={() => setPreferencesOpen(false)} />
 
       {result && (
         <p

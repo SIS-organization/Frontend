@@ -5,9 +5,11 @@ type Props = {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** Lățimea ferestrei: „md” (implicit) sau „lg” pentru conținut mai lat (ex. un tabel). */
+  size?: "md" | "lg";
 };
 
-export default function Modal({ open, title, onClose, children }: Props) {
+export default function Modal({ open, title, onClose, children, size = "md" }: Props) {
   useEffect(() => {
     if (!open) return;
 
@@ -32,7 +34,7 @@ export default function Modal({ open, title, onClose, children }: Props) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
-        className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-xl bg-white p-5 shadow-xl"
+        className={`max-h-[calc(100dvh-2rem)] w-full ${size === "lg" ? "max-w-2xl" : "max-w-md"} overflow-y-auto rounded-xl bg-white p-5 shadow-xl`}
       >
         <h2 id="modal-title" className="text-lg font-semibold">{title}</h2>
         <div className="mt-4">{children}</div>

@@ -325,6 +325,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
   if (waitlistResult !== undefined) return waitlistResult;
   if (path.startsWith("/notifications")) return mockNotificationsHandler(path, method, body);
   if (path.startsWith("/bookings/quick-cancel/")) return mockQuickCancel(path, method);
+  if (path === "/users/me/notification-preferences") return mockNotificationPreferences(method, body);
 
   if (path === "/rules" && method === "GET") {
     return { success: true, data: RULES };
@@ -872,4 +873,53 @@ function mockQuickCancel(path: string, method: string): unknown {
     return mockApiHandler(`/bookings/${booking.id}/cancel`, "POST");
   }
   throw new ApiError("Metodă nepermisă.", 405, "METHOD_NOT_ALLOWED");
+}
+
+
+// ---------- Preferințele de notificare (doar în modul mock) ----------
+// Ca în backend: „În aplicație” mereu pornit, e-mailul general și pe categorii,
+// incidentele urgente mereu pe e-mail.
+
+const PREFERENCE_CATEGORIES = [
+  "booking_confirmation", "reminder", "cancellation", "waitlist_offer", "university_activity", "maintenance",
+  "incident_urgent", "reopening", "payment_receipt", "payment_refund", "payment_expired", "report_update",
+];
+const mockPreferences = { emailEnabled: true, muted: new Set<string>() };
+
+function preferencesJson() {
+  return {
+    channels: {
+      email: { enabled: mockPreferences.emailEnabled, address: "student.usv@student.usv.ro" },
+    },
+    categories: PREFERENCE_CATEGORIES.map((category) => ({
+      category,
+      channels:
+        category === "incident_urgent" || !mockPreferences.muted.has(category) ? ["in_app", "email"] : ["in_app"],
+    })),
+  };
+}
+
+function mockNotificationPreferences(method: string, body: unknown): unknown {
+  if (method === "PUT") {
+    const payload = (body ?? {}) as {
+      channels?: { email?: { enabled?: unknown } };
+      categories?: Array<{ category?: unknown; channels?: unknown }>;
+    };
+    for (const row of payload.categories ?? []) {
+      const channels = Array.isArray(row.channels) ? row.channels : [];
+      if (!channels.includes("in_app")) throw new ApiError("Notificările în aplicație nu pot fi oprite.", 422, "IN_APP_REQUIRED");
+      if (row.category === "incident_urgent" && !channels.includes("email")) {
+        throw new ApiError("Incidentele urgente rămân active pe e-mail.", 422, "URGENT_CHANNEL_REQUIRED");
+      }
+    }
+    const enabled = payload.channels?.email?.enabled;
+    if (typeof enabled === "boolean") mockPreferences.emailEnabled = enabled;
+    for (const row of payload.categories ?? []) {
+      const category = String(row.category);
+      if (!PREFERENCE_CATEGORIES.includes(category)) continue;
+      if (Array.isArray(row.channels) && row.channels.includes("email")) mockPreferences.muted.delete(category);
+      else mockPreferences.muted.add(category);
+    }
+  }
+  return { success: true, data: preferencesJson() };
 }

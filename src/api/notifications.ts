@@ -174,3 +174,57 @@ export async function setNotificationRead(id: string, read: boolean): Promise<vo
 export async function markAllRead(): Promise<void> {
   await apiRequest<void>("/notifications/read-all", "POST");
 }
+
+// ---------------------------------------------------------------------------
+// Preferințele de notificare (KAN-53): GET / PUT /users/me/notification-preferences.
+// Aplicația folosește doar două canale: „În aplicație” (mereu pornit, păstrează
+// istoricul) și „E-mail” (pornit / oprit general și pe fiecare categorie). Alte
+// canale din răspunsul serverului sunt ignorate și nu se trimit niciodată.
+// ---------------------------------------------------------------------------
+
+/** Categoria care pleacă mereu pe e-mail (serverul refuză oprirea: URGENT_CHANNEL_REQUIRED). */
+export const URGENT_CATEGORY = "incident_urgent";
+
+export type NotificationPreferences = {
+  /** E-mailul pornit general. */
+  emailEnabled: boolean;
+  /** Adresa la care pleacă e-mailurile (afișată doar ca informație). */
+  emailAddress: string;
+  /** Categoriile, în ordinea serverului, și dacă vin și pe e-mail. */
+  categories: Array<{ category: string; email: boolean }>;
+};
+
+function parsePreferences(raw: unknown): NotificationPreferences {
+  const data = isObject(raw) ? raw : {};
+  const channels = isObject(data.channels) ? data.channels : {};
+  const email = isObject(channels.email) ? channels.email : {};
+  const categories = (Array.isArray(data.categories) ? data.categories : [])
+    .filter(isObject)
+    .map((row) => ({
+      category: text(row.category, 40),
+      email: Array.isArray(row.channels) && row.channels.includes("email"),
+    }))
+    .filter((row) => /^[a-z_]{1,40}$/.test(row.category));
+  return { emailEnabled: email.enabled !== false, emailAddress: text(email.address, 320), categories };
+}
+
+export async function getNotificationPreferences(signal?: AbortSignal): Promise<NotificationPreferences> {
+  return parsePreferences(
+    await apiRequest<unknown>("/users/me/notification-preferences", "GET", undefined, {}, { signal }),
+  );
+}
+
+/**
+ * Salvează comutatorul de e-mail și toate categoriile. Fiecare categorie are mereu
+ * `in_app`; `email` doar dacă e bifată (incidentele urgente îl păstrează oricum).
+ */
+export async function saveNotificationPreferences(preferences: NotificationPreferences): Promise<NotificationPreferences> {
+  const body = {
+    channels: { email: { enabled: preferences.emailEnabled } },
+    categories: preferences.categories.map((row) => ({
+      category: row.category,
+      channels: row.email || row.category === URGENT_CATEGORY ? ["in_app", "email"] : ["in_app"],
+    })),
+  };
+  return parsePreferences(await apiRequest<unknown>("/users/me/notification-preferences", "PUT", body));
+}

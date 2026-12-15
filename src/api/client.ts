@@ -199,7 +199,7 @@ export async function endServerSession(): Promise<void> {
   }
 }
 
-/** Metodele HTTP folosite de aplicație (PUT doar în zona de administrare). */
+/** Metodele HTTP folosite de aplicație (PUT în administrare și la preferințele de notificare). */
 export type HttpMethod = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
 export async function apiRequest<T>(
@@ -215,7 +215,7 @@ export async function apiRequest<T>(
   if (useMock) {
     await delay();
     const authMock = await import("../mock/authMock");
-    // Mock-urile pentru utilizatori nu știu PUT; există doar la /admin.
+    // Mock-ul utilizatorilor folosește PUT doar la preferințele de notificare.
     const legacyMethod = method as Exclude<HttpMethod, "PUT">;
     const authResult = await authMock.authMockHandler(path, legacyMethod, token, body);
     if (authResult !== undefined) {
