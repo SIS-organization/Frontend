@@ -1,12 +1,14 @@
-import { CalendarIcon, GridIcon } from "../common/AppIcons";
+import { BellIcon, CalendarIcon, GridIcon } from "../common/AppIcons";
 
 export const navItems = [
   { to: "/", label: "Facilități", Icon: GridIcon },
   { to: "/programari", label: "Programările mele", Icon: CalendarIcon },
+  { to: "/notificari", label: "Notificări", Icon: BellIcon },
 ];
 
 // Titlul paginii curente, afișat în bara de sus („Campus Suceava / …”).
 export function pageTitle(pathname: string): string {
   if (pathname.startsWith("/programari")) return "Programările mele";
+  if (pathname.startsWith("/notificari")) return "Notificări";
   return "Facilități";
 }

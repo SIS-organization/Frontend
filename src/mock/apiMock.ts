@@ -323,6 +323,7 @@ const RULES = {
 export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | "DELETE", body?: unknown) {
   const waitlistResult = mockWaitlistHandler(path, method, body);
   if (waitlistResult !== undefined) return waitlistResult;
+  if (path.startsWith("/notifications")) return mockNotificationsHandler(path, method, body);
 
   if (path === "/rules" && method === "GET") {
     return { success: true, data: RULES };
@@ -673,4 +674,170 @@ export function mockWaitlistHandler(path: string, method: string, body?: unknown
     return { success: true, data: undefined };
   }
   return undefined;
+}
+
+
+// ---------- Notificările utilizatorului (doar în modul mock) ----------
+// GET /notifications?tab=, GET /notifications/unread-count, PATCH /notifications/{id},
+// POST /notifications/read-all. Ca în backend, butonul cardului se calculează la citire:
+// oferta doar cât timp intrarea e „offered”, „Vezi rezervarea” doar pentru o rezervare
+// confirmată care nu s-a încheiat, „Eliberează locul” doar la reminder.
+
+type MockNotification = {
+  id: string;
+  category: string;
+  priority: "normal" | "urgent";
+  title: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
+  bookingId: string | null;
+  waitlistEntryId: string | null;
+};
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+const mockNotifications: MockNotification[] = [
+  {
+    id: "ntf-u1",
+    category: "waitlist_offer",
+    priority: "urgent",
+    title: "S-a eliberat un loc: Teren de fotbal",
+    body: "Intervalul pe care îl așteptai este liber. Acceptă oferta înainte să expire.",
+    readAt: null,
+    createdAt: minutesAgo(5),
+    bookingId: null,
+    waitlistEntryId: "wait-2",
+  },
+  {
+    id: "ntf-u2",
+    category: "reminder",
+    priority: "normal",
+    title: "Mâine ai rezervare: Bazin de înot",
+    body: "Rezervarea începe mâine la 16:00. Nu uita echipamentul.",
+    readAt: null,
+    createdAt: minutesAgo(40),
+    bookingId: "demo-2",
+    waitlistEntryId: null,
+  },
+  {
+    id: "ntf-u3",
+    category: "booking_confirmation",
+    priority: "normal",
+    title: "Rezervare confirmată: Sală fitness",
+    body: "Te așteptăm la Sala fitness. Confirmarea a fost trimisă și pe e-mail.",
+    readAt: minutesAgo(100),
+    createdAt: minutesAgo(120),
+    bookingId: "demo-1",
+    waitlistEntryId: null,
+  },
+  {
+    id: "ntf-u4",
+    category: "maintenance",
+    priority: "urgent",
+    title: "Mentenanță la Sala de sport",
+    body: "Sala de sport este închisă vineri între 08:00 și 12:00. Rezervările afectate au fost anulate, iar ora a revenit în cotă.",
+    readAt: minutesAgo(1400),
+    createdAt: minutesAgo(1500),
+    bookingId: null,
+    waitlistEntryId: null,
+  },
+];
+
+const NOTIFICATION_TABS: Record<string, string[] | null> = {
+  all: null,
+  unread: null,
+  bookings: ["booking_confirmation", "reminder", "cancellation", "payment_receipt", "payment_refund", "payment_expired"],
+  waitlist: ["waitlist_offer"],
+  campus_incidents: ["university_activity", "maintenance", "incident_urgent", "reopening", "report_update"],
+};
+
+function notificationJson(n: MockNotification) {
+  const entry = n.waitlistEntryId ? mockWaitlist.find((e) => e.id === n.waitlistEntryId) : undefined;
+  const booking = n.bookingId ? mockBookings.find((b) => b.id === n.bookingId) : undefined;
+  const offerOpen =
+    entry?.status === "offered" && (!entry.offerExpiresAt || Date.parse(entry.offerExpiresAt) > Date.now());
+  const replaced = entry?.replaceBookingId ? mockBookings.find((b) => b.id === entry.replaceBookingId) : undefined;
+  const clock = (iso: string) =>
+    new Intl.DateTimeFormat("ro-RO", { timeZone: timezone, hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  let action: { type: string; label: string; href: string } | null = null;
+  if (offerOpen && entry) {
+    action = {
+      type: "accept_waitlist_offer",
+      label: entry.replaceBookingId ? `Solicită mutarea la ${clock(entry.startTime)}` : `Rezervă intervalul de la ${clock(entry.startTime)}`,
+      href: `/waitlist/${entry.id}/accept`,
+    };
+  } else if (booking?.status === "confirmed" && Date.parse(booking.endTime) > Date.now()) {
+    action =
+      n.category === "reminder"
+        ? { type: "quick_cancel", label: "Nu mai poți ajunge? Eliberează locul", href: `/bookings/quick-cancel/mock-qc.${booking.id}.token` }
+        : { type: "open_booking", label: "Vezi rezervarea", href: `/bookings/${booking.id}` };
+  }
+  return {
+    id: n.id,
+    category: n.category,
+    priority: n.priority,
+    title: n.title,
+    body: n.body,
+    read: n.readAt !== null,
+    readAt: n.readAt,
+    createdAt: n.createdAt,
+    deliveredVia: ["in_app"],
+    related: { bookingId: n.bookingId, facilityId: null, waitlistEntryId: n.waitlistEntryId, incidentId: null },
+    action,
+    offer:
+      offerOpen && entry
+        ? {
+            current: replaced ? { startTime: replaced.startTime, endTime: replaced.endTime } : null,
+            alternative: { startTime: entry.startTime, endTime: entry.endTime },
+            replacesNotAdds: Boolean(entry.replaceBookingId),
+            offerExpiresAt: entry.offerExpiresAt,
+          }
+        : null,
+  };
+}
+
+const unreadNotifications = () => mockNotifications.filter((n) => n.readAt === null).length;
+
+function mockNotificationsHandler(path: string, method: string, body?: unknown) {
+  const [route, queryString = ""] = path.split("?");
+  const query = new URLSearchParams(queryString);
+  if (route === "/notifications" && method === "GET") {
+    const tab = query.get("tab") ?? "all";
+    const categories = NOTIFICATION_TABS[tab];
+    if (categories === undefined) throw new ApiError("Tab necunoscut.", 400, "VALIDATION_ERROR");
+    const page = Math.max(1, Number(query.get("page") ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize") ?? 20)));
+    const items = [...mockNotifications]
+      .filter((n) => (tab === "unread" ? n.readAt === null : !categories || categories.includes(n.category)))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {
+      success: true,
+      data: {
+        page,
+        pageSize,
+        totalItems: items.length,
+        totalPages: Math.ceil(items.length / pageSize),
+        unreadCount: unreadNotifications(),
+        items: items.slice((page - 1) * pageSize, page * pageSize).map(notificationJson),
+      },
+    };
+  }
+  if (route === "/notifications/unread-count" && method === "GET") {
+    return { success: true, data: { unreadCount: unreadNotifications() } };
+  }
+  if (route === "/notifications/read-all" && method === "POST") {
+    const now = new Date().toISOString();
+    for (const n of mockNotifications) n.readAt ??= now;
+    return { success: true, data: undefined };
+  }
+  const one = /^\/notifications\/([A-Za-z0-9_-]{1,64})$/.exec(route);
+  const notification = one ? mockNotifications.find((n) => n.id === one[1]) : undefined;
+  if (!notification) throw new ApiError("Notificarea nu există.", 404, "NOT_FOUND");
+  if (method === "PATCH") {
+    const read = (body as { read?: unknown } | undefined)?.read;
+    if (typeof read !== "boolean") throw new ApiError("Trimite { read: true | false }.", 400, "VALIDATION_ERROR");
+    notification.readAt = read ? (notification.readAt ?? new Date().toISOString()) : null;
+  }
+  return { success: true, data: notificationJson(notification) };
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "../api/client";
 import type { WaitlistEntry } from "../api/waitlist";
 import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon } from "../components/auth/LoginIcons";
@@ -138,6 +138,16 @@ export default function MyBookingsPage() {
   const [releasingId, setReleasingId] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<{ text: string; error?: boolean } | null>(null);
   const [details, setDetails] = useState<Booking | null>(null);
+  // „Vezi rezervarea” din notificări: /programari?rezervare={id} deschide detaliile ei
+  // (de îndată ce lista de rezervări s-a încărcat). La închidere, parametrul dispare.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedId = searchParams.get("rezervare");
+  const linkedBooking = linkedId ? (bookings.find((b) => b.id === linkedId) ?? null) : null;
+  const shownDetails = details ?? linkedBooking;
+  const closeDetails = () => {
+    setDetails(null);
+    if (linkedId) setSearchParams({}, { replace: true });
+  };
   // Rezervarea neplătită pentru care e deschisă fereastra de plată.
   const [toPay, setToPay] = useState<Booking | null>(null);
 
@@ -507,13 +517,13 @@ export default function MyBookingsPage() {
       )}
 
       <BookingDetailsDialog
-        bookingId={details?.id ?? null}
-        onClose={() => setDetails(null)}
+        bookingId={shownDetails?.id ?? null}
+        onClose={closeDetails}
         onCancel={
-          details?.status === "upcoming"
+          shownDetails?.status === "upcoming"
             ? () => {
-                const booking = details;
-                setDetails(null);
+                const booking = shownDetails;
+                closeDetails();
                 openCancelDialog(booking);
               }
             : undefined

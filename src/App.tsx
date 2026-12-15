@@ -10,6 +10,7 @@ import UsvAccountPage from "./pages/UsvAccountPage";
 import FacilitiesPage from "./pages/FacilitiesPage";
 import FacilityDetailPage from "./pages/FacilityDetailPage";
 import MyBookingsPage from "./pages/MyBookingsPage";
+import NotificationsPage from "./pages/NotificationsPage";
 
 // Zona de administrare se descarcă abia după ce serverul confirmă rolul de administrator.
 const AdminApp = lazy(() => import("./admin/AdminApp"));
@@ -44,6 +45,7 @@ export default function App() {
           <Route index element={<FacilitiesPage />} />
           <Route path="facilitati/:id" element={<FacilityDetailPage />} />
           <Route path="programari" element={<MyBookingsPage />} />
+          <Route path="notificari" element={<NotificationsPage />} />
         </Route>
       </Routes>
     </AuthProvider>
