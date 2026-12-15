@@ -1,7 +1,8 @@
 // Calendarul pe o săptămână al unei facilități (7 zile × intervale de 60 de minute).
 // Este același calendar în toată aplicația: pagina unei facilități (utilizatori) și
 // „Orar și incidente” (administrator). Fără opțiunile `canSelect` / `cellLabel` se
-// comportă ca la utilizatori: doar intervalele libere se pot alege.
+// comportă ca la utilizatori: se pot alege intervalele libere și cele ocupate pe care
+// funcționează lista de așteptare (pentru înscriere).
 
 import { Fragment } from "react";
 import type { DayAvailability, SlotCell, SlotStatus } from "../../api/facilities";
@@ -12,8 +13,8 @@ type Props = {
   selectedStartTime: string | null;
   onSelect: (date: string, slot: SlotCell) => void;
   /**
-   * Ce interval se poate apăsa. Implicit: doar cele libere și rezervabile
-   * (utilizatori). Administratorul poate apăsa și intervalele ocupate sau blocate,
+   * Ce interval se poate apăsa. Implicit (utilizatori): cele libere și rezervabile,
+   * plus cele ocupate de alții cu listă de așteptare. Administratorul poate apăsa și intervalele ocupate sau blocate,
    * ca să vadă detaliile și acțiunile lor.
    */
   canSelect?: (slot: SlotCell) => boolean;
@@ -57,8 +58,15 @@ const labels: Record<CellKey, string> = {
   unavailable: "Indisponibil",
 };
 
-/** Regula implicită (utilizatori): se poate alege doar un interval liber și rezervabil. */
+/** Un interval liber și rezervabil. */
 const bookable = (slot: SlotCell) => slot.status === "free" && slot.bookable !== false;
+
+/** Un interval ocupat de altcineva, pe a cărui listă de așteptare te poți înscrie. */
+const waitlistable = (slot: SlotCell) =>
+  slot.status === "booked" && slot.waitlistAvailable === true && slot.bookedByMe !== true;
+
+/** Regula implicită (utilizatori): un interval rezervabil sau unul cu listă de așteptare. */
+const userSelectable = (slot: SlotCell) => bookable(slot) || waitlistable(slot);
 
 function localTime(value: string, timezone: string) {
   return new Intl.DateTimeFormat("ro-RO", {
@@ -76,7 +84,7 @@ function dateLabel(date: string) {
   });
 }
 
-export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, canSelect = bookable, cellLabel, rowSpan }: Props) {
+export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, canSelect = userSelectable, cellLabel, rowSpan }: Props) {
   const slotTimes = Array.from(
     new Set(days.flatMap((day) => day.slots.map((slot) => localTime(slot.startTime, timezone)))),
   ).sort();

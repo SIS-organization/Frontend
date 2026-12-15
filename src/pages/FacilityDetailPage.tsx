@@ -4,6 +4,7 @@ import Button from "../components/common/Button";
 import Modal from "../components/common/Modal";
 import TimeGrid, { TimeGridLegend } from "../components/booking/TimeGrid";
 import BookingCheckout from "../components/booking/BookingCheckout";
+import WaitlistJoinPanel from "../components/booking/WaitlistJoinPanel";
 import { useBookings } from "../context/useBookings";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
@@ -20,7 +21,7 @@ function timeLabel(value: string, timezone: string) {
 
 export default function FacilityDetailPage() {
   const { id } = useParams();
-  const { addBooking } = useBookings();
+  const { addBooking, waitlist } = useBookings();
   const [facilityLoad, setFacilityLoad] = useState<{
     id: string;
     facility: Facility | null;
@@ -116,6 +117,14 @@ export default function FacilityDetailPage() {
   }
 
   const timezone = facility.timezone ?? "Europe/Bucharest";
+  // Intervalele pe care sunt deja pe lista de așteptare apar în calendar ca „Pe listă”.
+  const myWaitlistLabel = (slot: SlotCell) => {
+    const entry = waitlist.find(
+      (item) => item.facility.id === facility.id && Date.parse(item.startTime) === Date.parse(slot.startTime),
+    );
+    if (!entry) return null;
+    return entry.status === "offered" ? "Ofertă pentru tine" : `Pe listă · #${entry.position ?? "–"}`;
+  };
   const closeBookingModal = () => {
     if (bookingBusy) return;
     setBookingModalOpen(false);
@@ -203,41 +212,55 @@ export default function FacilityDetailPage() {
               timezone={timezone}
               selectedStartTime={currentSelection?.slot.startTime ?? null}
               onSelect={(date, slot) => setSelected({ facilityId: facility.id, date, slot })}
+              cellLabel={myWaitlistLabel}
             />
           )}
 
           <TimeGridLegend />
           <p className="mt-3 text-xs text-muted">
-            Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării.
+            Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării. Pe un interval
+            ocupat te poți înscrie pe lista de așteptare.
           </p>
         </section>
 
         <aside className="flex flex-col gap-4">
-          <div className="rounded-xl border border-gray-200 bg-white p-4">
-            <h2 className="mb-2 font-semibold">Intervalul selectat</h2>
-            {currentSelection ? (
-              <>
-                <p className="text-sm">{facility.name}</p>
-                <p className="mt-1 text-sm text-muted">
-                  {formatDate(currentSelection.date)}, {timeLabel(currentSelection.slot.startTime, timezone)}–
-                  {timeLabel(currentSelection.slot.endTime, timezone)}
-                </p>
-                {currentSelection.slot.label && <p className="mt-2 text-sm text-muted">{currentSelection.slot.label}</p>}
-                <Button
-                  className="mt-4 w-full"
-                  onClick={() => {
-                    setBookingDone(false);
-                    setBookingSlot(currentSelection);
-                    setBookingModalOpen(true);
-                  }}
-                >
-                  Rezervă acest interval
-                </Button>
-              </>
-            ) : (
-              <p className="text-sm text-muted">Alege un interval liber din calendar pentru a vedea detaliile.</p>
-            )}
-          </div>
+          {currentSelection?.slot.status === "booked" ? (
+            // Interval ocupat de altcineva: înscrierea pe lista de așteptare.
+            <WaitlistJoinPanel
+              key={currentSelection.slot.startTime}
+              facility={{ id: facility.id, name: facility.name }}
+              date={currentSelection.date}
+              slot={currentSelection.slot}
+              timezone={timezone}
+              onSlotChanged={refreshAvailability}
+            />
+          ) : (
+            <div className="rounded-xl border border-gray-200 bg-white p-4">
+              <h2 className="mb-2 font-semibold">Intervalul selectat</h2>
+              {currentSelection ? (
+                <>
+                  <p className="text-sm">{facility.name}</p>
+                  <p className="mt-1 text-sm text-muted">
+                    {formatDate(currentSelection.date)}, {timeLabel(currentSelection.slot.startTime, timezone)}–
+                    {timeLabel(currentSelection.slot.endTime, timezone)}
+                  </p>
+                  {currentSelection.slot.label && <p className="mt-2 text-sm text-muted">{currentSelection.slot.label}</p>}
+                  <Button
+                    className="mt-4 w-full"
+                    onClick={() => {
+                      setBookingDone(false);
+                      setBookingSlot(currentSelection);
+                      setBookingModalOpen(true);
+                    }}
+                  >
+                    Rezervă acest interval
+                  </Button>
+                </>
+              ) : (
+                <p className="text-sm text-muted">Alege un interval liber din calendar pentru a-l rezerva sau unul ocupat pentru lista de așteptare.</p>
+              )}
+            </div>
+          )}
           <div className="rounded-xl border border-gray-200 bg-white p-4">
             <h2 className="mb-2 font-semibold">Disponibilitate actualizată</h2>
             <p className="text-sm text-muted">

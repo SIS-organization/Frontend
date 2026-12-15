@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { ApiError } from "../api/client";
+import type { WaitlistEntry } from "../api/waitlist";
 import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon } from "../components/auth/LoginIcons";
 import BookingDetailsDialog from "../components/booking/BookingDetailsDialog";
 import CancelBookingDialog from "../components/booking/CancelBookingDialog";
@@ -19,6 +21,7 @@ import {
   fullDateUpper,
   monthYearLabel,
   relativeDayLabel,
+  slotFromIso,
   weekdayName,
 } from "../utils/bookingDisplay";
 import { canCancelBooking } from "../utils/cancellation";
@@ -117,8 +120,19 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
 
 export default function MyBookingsPage() {
   const [tab, setTab] = useState<TabKey>("upcoming");
-  const { bookings, addBooking, cancelBooking, releaseEarly, quota, quotaError, bookingsError, waitlist, leaveWaitlist } =
-    useBookings();
+  const {
+    bookings,
+    addBooking,
+    cancelBooking,
+    releaseEarly,
+    quota,
+    quotaError,
+    bookingsError,
+    waitlist,
+    leaveWaitlist,
+    acceptOffer,
+    declineOffer,
+  } = useBookings();
   const now = useNow();
   const [toCancel, setToCancel] = useState<{ booking: Booking; canCancel: boolean } | null>(null);
   const [releasingId, setReleasingId] = useState<string | null>(null);
@@ -172,6 +186,63 @@ export default function MyBookingsPage() {
       setActionResult({ text: "Eliberarea nu a reușit. Încearcă din nou.", error: true });
     } finally {
       setReleasingId(null);
+    }
+  };
+
+  /**
+   * Acceptarea unei oferte din lista de așteptare. O rezervare nouă cu preț vine
+   * „neplătită” și apare la „Urmează” cu butonul „Plătește acum”; o mutare păstrează
+   * plata rezervării vechi și este confirmată pe loc.
+   */
+  const handleAcceptOffer = async (entry: WaitlistEntry) => {
+    setActionResult(null);
+    try {
+      const booking = await acceptOffer(entry.id);
+      const slot = `${entry.facility.name}, ${relativeDayLabel(slotFromIso(entry.startTime).date)} la ${clockLabel(new Date(entry.startTime))}`;
+      setActionResult({
+        text:
+          booking.status === "pending_payment"
+            ? `Ai primit intervalul ${slot} (${booking.code}). Plătește rezervarea${
+                booking.paymentDueAt ? ` până la ${clockLabel(new Date(booking.paymentDueAt))}` : ""
+              }, altfel intervalul se eliberează.`
+            : entry.replaceBookingId
+              ? `Rezervarea a fost mutată: ${slot} (${booking.code}). Ora veche s-a eliberat.`
+              : `Rezervarea ${booking.code} este confirmată: ${slot}.`,
+      });
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : undefined;
+      setActionResult({
+        error: true,
+        text:
+          code === "SLOT_NO_LONGER_AVAILABLE"
+            ? "Intervalul a fost ocupat între timp. Rezervarea ta rămâne neschimbată și ești în continuare pe listă."
+            : code === "OFFER_EXPIRED" || code === "NO_ACTIVE_OFFER"
+              ? "Oferta nu mai este valabilă (a expirat sau a trecut la următorul de pe listă)."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Oferta nu a putut fi acceptată. Încearcă din nou.",
+      });
+    }
+  };
+
+  /** Refuzul ofertei: locul trece la următorul de pe listă. */
+  const handleDeclineOffer = async (entry: WaitlistEntry) => {
+    setActionResult(null);
+    try {
+      await declineOffer(entry.id);
+      setActionResult({
+        text: entry.replaceBookingId
+          ? "Ți-ai păstrat ora. Oferta a trecut la următorul de pe listă."
+          : "Ai refuzat oferta. Locul a trecut la următorul de pe listă.",
+      });
+    } catch (error) {
+      setActionResult({
+        error: true,
+        text:
+          error instanceof ApiError && (error.code === "OFFER_EXPIRED" || error.code === "NO_ACTIVE_OFFER")
+            ? "Oferta nu mai este valabilă."
+            : "Răspunsul nu a putut fi trimis. Încearcă din nou.",
+      });
     }
   };
 
@@ -398,14 +469,29 @@ export default function MyBookingsPage() {
                 Nu ești pe nicio listă de așteptare.
               </p>
             ) : (
-              waitlist.map((entry) => <WaitlistCard key={entry.id} entry={entry} bookings={bookings} onLeave={leaveWaitlist} />)
+              waitlist.map((entry) => (
+                <WaitlistCard
+                  key={entry.id}
+                  entry={entry}
+                  bookings={bookings}
+                  onLeave={leaveWaitlist}
+                  onAccept={handleAcceptOffer}
+                  onDecline={handleDeclineOffer}
+                />
+              ))
             ))}
         </div>
 
         <aside className="flex flex-col gap-5">
           <QuotaCard quota={quota} error={quotaError} />
           {tab !== "waitlist" && waitlist[0] && (
-            <WaitlistCard entry={waitlist[0]} bookings={bookings} onLeave={leaveWaitlist} />
+            <WaitlistCard
+              entry={waitlist[0]}
+              bookings={bookings}
+              onLeave={leaveWaitlist}
+              onAccept={handleAcceptOffer}
+              onDecline={handleDeclineOffer}
+            />
           )}
         </aside>
       </div>

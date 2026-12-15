@@ -1,4 +1,5 @@
 import type { BookingResponse } from "../api/bookings";
+import { ApiError } from "../api/client";
 import { confirmPayment, getPayment, priceNewBooking, priceQuote, refundForCancellation, seedPaidBooking } from "./paymentsMock";
 import footballFieldImage from "../assets/facilities/football-field.jpg";
 import fitnessRoomImage from "../assets/facilities/fitness-room.png";
@@ -320,7 +321,7 @@ const RULES = {
 };
 
 export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | "DELETE", body?: unknown) {
-  const waitlistResult = mockWaitlistHandler(path, method);
+  const waitlistResult = mockWaitlistHandler(path, method, body);
   if (waitlistResult !== undefined) return waitlistResult;
 
   if (path === "/rules" && method === "GET") {
@@ -535,7 +536,21 @@ seedBooking("demo-2", `USV-${shiftDate(demoToday, 1).slice(5).replace("-", "")}-
 seedBooking("demo-3", "USV-HIST-1", 1, shiftDate(demoToday, -7), 19, "completed");
 seedBooking("demo-4", "USV-HIST-2", 2, shiftDate(demoToday, -14), 18, "completed");
 
-const mockWaitlist = [
+type MockWaitlistEntry = {
+  id: string;
+  facility: { id: string; name: string };
+  startTime: string;
+  endTime: string;
+  position: number | null;
+  status: "active" | "offered" | "fulfilled" | "declined" | "expired" | "cancelled";
+  replaceBookingId: string | null;
+  offerExpiresAt: string | null;
+  createdAt: string;
+};
+
+// Două intrări demo: una activă (o cerere de mutare) și o ofertă primită, ca acceptarea
+// și refuzul să se poată încerca în modul mock.
+const mockWaitlist: MockWaitlistEntry[] = [
   {
     id: "wait-1",
     facility: { id: facilityIds[2], name: findFacility(facilityIds[2]).name },
@@ -547,16 +562,114 @@ const mockWaitlist = [
     offerExpiresAt: null,
     createdAt: new Date().toISOString(),
   },
+  {
+    id: "wait-2",
+    facility: { id: facilityIds[1], name: findFacility(facilityIds[1]).name },
+    startTime: dateTimeInBucharest(shiftDate(demoToday, 2), 18),
+    endTime: dateTimeInBucharest(shiftDate(demoToday, 2), 19),
+    position: 1,
+    status: "offered",
+    replaceBookingId: null,
+    offerExpiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+    createdAt: new Date(Date.now() - 86_400_000).toISOString(),
+  },
 ];
 
-export function mockWaitlistHandler(path: string, method: string) {
+const isOpen = (entry: MockWaitlistEntry) => entry.status === "active" || entry.status === "offered";
+
+/** POST /waitlist: doar pe un interval ocupat, o singură înscriere pe interval. */
+function joinMockWaitlist(body: unknown): MockWaitlistEntry {
+  const payload = (body ?? {}) as { facilityId?: string; startTime?: string; endTime?: string; replaceBookingId?: string | null };
+  const facility = findFacility(String(payload.facilityId ?? ""));
+  const startTime = String(payload.startTime ?? "");
+  const slot = slotsForDate(facility.id, startTime.slice(0, 10)).find((item) => Date.parse(item.startTime) === Date.parse(startTime));
+  if (!slot) throw new ApiError("Intervalul nu există.", 404, "NOT_FOUND");
+  if (slot.status === "free") {
+    throw new ApiError("Intervalul este liber: îl poți rezerva direct.", 409, "SLOT_IS_FREE_BOOK_DIRECTLY");
+  }
+  if (slot.status !== "booked") {
+    throw new ApiError("Intervalul este blocat și nu are listă de așteptare.", 409, "WAITLIST_NOT_AVAILABLE_FOR_BLOCKED_SLOT");
+  }
+  if (mockWaitlist.some((e) => isOpen(e) && e.facility.id === facility.id && Date.parse(e.startTime) === Date.parse(startTime))) {
+    throw new ApiError("Ești deja pe lista de așteptare pentru acest interval.", 409, "ALREADY_ON_WAITLIST");
+  }
+  const replaceBookingId = payload.replaceBookingId ? String(payload.replaceBookingId) : null;
+  if (replaceBookingId && !mockBookings.some((b) => b.id === replaceBookingId && b.status === "confirmed")) {
+    throw new ApiError("Rezervarea de mutat nu mai este activă.", 409, "INVALID_BOOKING_STATE");
+  }
+  const entry: MockWaitlistEntry = {
+    id: `wait-${crypto.randomUUID().slice(0, 8)}`,
+    facility: { id: facility.id, name: facility.name },
+    startTime: slot.startTime,
+    endTime: slot.endTime,
+    position: (slot.waitlistCount ?? 0) + 1,
+    status: "active",
+    replaceBookingId,
+    offerExpiresAt: null,
+    createdAt: new Date().toISOString(),
+  };
+  mockWaitlist.push(entry);
+  return entry;
+}
+
+/** Oferta unei intrări, cu aceleași erori ca backend-ul (expirată / fără ofertă). */
+function ownOffer(id: string): MockWaitlistEntry {
+  const entry = mockWaitlist.find((item) => item.id === id);
+  if (!entry) throw new ApiError(`Intrarea ${id} nu există.`, 404, "NOT_FOUND");
+  if (entry.status === "offered" && entry.offerExpiresAt && Date.parse(entry.offerExpiresAt) <= Date.now()) {
+    entry.status = "expired";
+  }
+  if (entry.status === "expired") throw new ApiError("Oferta a expirat.", 409, "OFFER_EXPIRED");
+  if (entry.status !== "offered") throw new ApiError("Nu există o ofertă activă pentru această intrare.", 409, "NO_ACTIVE_OFFER");
+  return entry;
+}
+
+/** POST /waitlist/{id}/accept: rezervare nouă (cu preț, neplătită) sau mutarea celei vechi. */
+function acceptMockOffer(id: string): BookingResponse {
+  const entry = ownOffer(id);
+  const facility = findFacility(entry.facility.id);
+  const old = entry.replaceBookingId ? mockBookings.find((b) => b.id === entry.replaceBookingId) : undefined;
+  const booking: BookingResponse = {
+    id: crypto.randomUUID(),
+    code: `USV-${Math.floor(1000 + Math.random() * 9000)}`,
+    facility: { id: facility.id, name: facility.name, campus: facility.campus },
+    startTime: entry.startTime,
+    endTime: entry.endTime,
+    durationMinutes: 60,
+    status: "confirmed",
+    usesIncludedQuota: old?.usesIncludedQuota ?? true,
+    createdAt: new Date().toISOString(),
+  };
+  if (old) {
+    // Mutarea păstrează tariful și plata rezervării vechi; cea veche se anulează.
+    Object.assign(booking, { priceTier: old.priceTier, price: old.price, payment: old.payment });
+    mockBookings.splice(mockBookings.indexOf(old), 1, { ...old, status: "cancelled", canCancel: false, cancelledBy: "user" });
+  } else {
+    priceNewBooking(booking, priceQuote(facility.id, entry.startTime, mockBookings));
+  }
+  mockBookings.push(booking);
+  entry.status = "fulfilled";
+  return booking;
+}
+
+export function mockWaitlistHandler(path: string, method: string, body?: unknown) {
   if (path === "/waitlist" && method === "GET") {
-    return { success: true, data: mockWaitlist.filter((entry) => entry.status === "active" || entry.status === "offered") };
+    return { success: true, data: mockWaitlist.filter(isOpen) };
+  }
+  if (path === "/waitlist" && method === "POST") {
+    return { success: true, data: joinMockWaitlist(body) };
   }
   const leaveMatch = path.match(/^\/waitlist\/([^/]+)$/);
   if (leaveMatch && method === "DELETE") {
     const entry = mockWaitlist.find((item) => item.id === leaveMatch[1]);
     if (entry) entry.status = "cancelled";
+    return { success: true, data: undefined };
+  }
+  const answerMatch = path.match(/^\/waitlist\/([^/]+)\/(accept|decline)$/);
+  if (answerMatch && method === "POST") {
+    const id = decodeURIComponent(answerMatch[1]);
+    if (answerMatch[2] === "accept") return { success: true, data: acceptMockOffer(id) };
+    ownOffer(id).status = "declined";
     return { success: true, data: undefined };
   }
   return undefined;

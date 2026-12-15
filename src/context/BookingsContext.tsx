@@ -7,7 +7,16 @@ import {
   type BookingResponse,
   type UserQuota,
 } from "../api/bookings";
-import { getMyWaitlist, leaveWaitlist as leaveWaitlistRequest, type WaitlistEntry } from "../api/waitlist";
+import {
+  acceptWaitlistOffer,
+  declineWaitlistOffer,
+  getMyWaitlist,
+  isOpenEntry,
+  joinWaitlist as joinWaitlistRequest,
+  leaveWaitlist as leaveWaitlistRequest,
+  type JoinWaitlistInput,
+  type WaitlistEntry,
+} from "../api/waitlist";
 import type { Booking } from "../types";
 import { BookingsContext, type BookingsContextValue } from "./useBookings";
 
@@ -53,6 +62,16 @@ function toLocalBooking(booking: BookingResponse): Booking {
   };
 }
 
+/** Intrările deschise, cu ofertele primite primele (ele cer un răspuns), apoi după interval. */
+function openEntries(entries: WaitlistEntry[]): WaitlistEntry[] {
+  return entries
+    .filter(isOpenEntry)
+    .sort(
+      (a, b) =>
+        Number(b.status === "offered") - Number(a.status === "offered") || a.startTime.localeCompare(b.startTime),
+    );
+}
+
 export function BookingsProvider({ children }: { children: ReactNode }) {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [quota, setQuota] = useState<UserQuota | null>(null);
@@ -66,6 +85,26 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
       setQuotaError(false);
     } catch {
       setQuotaError(true);
+    }
+  }, []);
+
+  /** Recitește rezervările (ex. după o mutare din lista de așteptare, care anulează rezervarea veche). */
+  const refreshBookings = useCallback(async () => {
+    try {
+      const response = await getMyBookings({ scope: "all", pageSize: 100 });
+      setBookings(response.items.map(toLocalBooking));
+      setBookingsError(false);
+    } catch {
+      setBookingsError(true);
+    }
+  }, []);
+
+  /** Recitește lista de așteptare (pozițiile și ofertele se schimbă pe server). */
+  const refreshWaitlist = useCallback(async () => {
+    try {
+      setWaitlist(openEntries(await getMyWaitlist()));
+    } catch {
+      // Lista de așteptare e opțională în pagină: rămâne cea de dinainte.
     }
   }, []);
 
@@ -84,7 +123,7 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
     // Lista de așteptare e opțională în pagină: dacă nu se încarcă, cardul nu apare.
     getMyWaitlist()
       .then((entries) => {
-        if (active) setWaitlist(entries.filter((entry) => entry.status === "active" || entry.status === "offered"));
+        if (active) setWaitlist(openEntries(entries));
       })
       .catch(() => undefined);
     getUserQuota()
@@ -137,6 +176,44 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
     setWaitlist((current) => current.filter((entry) => entry.id !== id));
   };
 
+  /** Înscrierea pe un interval ocupat; intrarea nouă apare imediat în „Programările mele”. */
+  const joinWaitlist = async (input: JoinWaitlistInput) => {
+    const entry = await joinWaitlistRequest(input);
+    setWaitlist((current) => openEntries([entry, ...current.filter((item) => item.id !== entry.id)]));
+    return entry;
+  };
+
+  /**
+   * Acceptă oferta. La o mutare, serverul anulează rezervarea veche, deci lista de
+   * rezervări se recitește; cota se recitește și ea (o rezervare nouă poate folosi cota).
+   * La orice eroare (interval luat între timp, ofertă expirată) se recitește lista de
+   * așteptare, ca intrarea să arate starea reală, apoi eroarea ajunge la card.
+   */
+  const acceptOffer = async (id: string) => {
+    try {
+      const booking = await acceptWaitlistOffer(id);
+      addBooking(booking);
+      setWaitlist((current) => current.filter((entry) => entry.id !== id));
+      void refreshBookings();
+      void refreshWaitlist();
+      return booking;
+    } catch (error) {
+      void refreshWaitlist();
+      throw error;
+    }
+  };
+
+  /** Refuză oferta („Păstrez ora”): intrarea se închide, locul trece la următorul. */
+  const declineOffer = async (id: string) => {
+    try {
+      await declineWaitlistOffer(id);
+      setWaitlist((current) => current.filter((entry) => entry.id !== id));
+    } catch (error) {
+      void refreshWaitlist();
+      throw error;
+    }
+  };
+
   return (
     <BookingsContext.Provider
       value={
@@ -150,6 +227,10 @@ export function BookingsProvider({ children }: { children: ReactNode }) {
           bookingsError,
           waitlist,
           leaveWaitlist,
+          joinWaitlist,
+          acceptOffer,
+          declineOffer,
+          refreshWaitlist,
         } satisfies BookingsContextValue
       }
     >
