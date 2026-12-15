@@ -4,11 +4,13 @@ import Badge from "../components/common/Badge";
 import { Stars } from "../components/rating/Stars";
 import { formatAverage } from "../api/ratings";
 import { getFacilities, type AmenityCode, type Facility, type SportCode } from "../api/facilities";
+import { getAmenities, getSports } from "../api/catalog";
 import { useBookings } from "../context/useBookings";
 import { formatDate, hourLabel, toISO } from "../utils/dates";
 
-const sports: Array<{ label: string; code?: SportCode }> = [
-  { label: "Toate sporturile" },
+// Filtrele vin de la server (GET /sports, GET /amenities). Listele de mai jos sunt doar
+// rezerva folosită până răspunde serverul sau dacă cererea eșuează, ca filtrele să nu dispară.
+const FALLBACK_SPORTS: Array<{ label: string; code: SportCode }> = [
   { label: "Fotbal", code: "football" },
   { label: "Fitness", code: "fitness" },
   { label: "Bazin", code: "swimming" },
@@ -17,7 +19,7 @@ const sports: Array<{ label: string; code?: SportCode }> = [
   { label: "Tenis", code: "tennis" },
 ];
 
-const amenities: Array<{ label: string; code: AmenityCode }> = [
+const FALLBACK_AMENITIES: Array<{ label: string; code: AmenityCode }> = [
   { label: "Vestiare", code: "changing_rooms" },
   { label: "Dușuri", code: "showers" },
   { label: "Accesibilitate", code: "accessibility" },
@@ -60,6 +62,26 @@ export default function FacilitiesPage() {
   const [sport, setSport] = useState<SportCode | undefined>();
   const [selectedAmenities, setSelectedAmenities] = useState<AmenityCode[]>([]);
   const [date, setDate] = useState(() => toISO(new Date()));
+  // Opțiunile filtrelor: de la server, cu lista din cod ca rezervă.
+  const [sportOptions, setSportOptions] = useState(FALLBACK_SPORTS);
+  const [amenityOptions, setAmenityOptions] = useState(FALLBACK_AMENITIES);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // Codurile serverului sunt cele pe care le înțelege filtrul GET /facilities.
+    getSports(controller.signal)
+      .then((items) => {
+        if (items.length > 0) setSportOptions(items.map((i) => ({ label: i.label, code: i.code as SportCode })));
+      })
+      .catch(() => undefined);
+    getAmenities(controller.signal)
+      .then((items) => {
+        if (items.length > 0) setAmenityOptions(items.map((i) => ({ label: i.label, code: i.code as AmenityCode })));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  const sports: Array<{ label: string; code?: SportCode }> = [{ label: "Toate sporturile" }, ...sportOptions];
   const nextBooking = bookings
     .filter((booking) => booking.status === "upcoming")
     .sort((a, b) => a.date.localeCompare(b.date) || a.hour - b.hour)[0];
@@ -160,7 +182,7 @@ export default function FacilitiesPage() {
           <fieldset className="mb-5">
             <legend className="mb-2 text-sm font-medium">Dotări</legend>
             <div className="flex flex-wrap gap-2">
-              {amenities.map((item) => {
+              {amenityOptions.map((item) => {
                 const checked = selectedAmenities.includes(item.code);
                 return (
                   <label

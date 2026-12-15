@@ -315,6 +315,8 @@ const RULES = {
   parameters: {
     slotDurationMinutes: 60,
     monthlyIncludedBookings: 4,
+    paymentTimeoutMinutes: 15,
+    currency: "RON",
     minCancellationNoticeHours: 2,
     reminderLeadHours: 24,
     timezone: "Europe/Bucharest",
@@ -330,6 +332,29 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
   if (path.startsWith("/facility-reports")) return mockReportsHandler(path, method, body);
   const ratingResult = mockRatingsHandler(path, method, body);
   if (ratingResult !== undefined) return ratingResult;
+
+  // Filtrele catalogului (GET /sports, GET /amenities), din aceleași nume ca facilitățile.
+  if (path === "/sports" && method === "GET") {
+    return { success: true, data: Object.entries(SPORT_LABELS).map(([code, label]) => ({ code, label })) };
+  }
+  if (path === "/amenities" && method === "GET") {
+    return { success: true, data: Object.entries(AMENITY_LABELS).map(([code, label]) => ({ code, label })) };
+  }
+  // GET /facilities/{id}/next-free-slots: primele intervale libere din următoarele 14 zile.
+  const nextFreeMatch = path.match(/^\/facilities\/([^/?]+)\/next-free-slots(?:\?(.*))?$/);
+  if (nextFreeMatch && method === "GET") {
+    const facility = findFacility(decodeURIComponent(nextFreeMatch[1]));
+    const limit = Math.min(20, Math.max(1, Number(new URLSearchParams(nextFreeMatch[2] ?? "").get("limit") ?? 5)));
+    const found: Array<{ startTime: string; endTime: string }> = [];
+    for (let day = 0; day < 14 && found.length < limit && facility.active; day += 1) {
+      for (const slot of slotsForDate(facility.id, shiftDate(dateInBucharest(), day))) {
+        if (slot.status === "free" && slot.bookable !== false && found.length < limit) {
+          found.push({ startTime: slot.startTime, endTime: slot.endTime });
+        }
+      }
+    }
+    return { success: true, data: found };
+  }
 
   if (path === "/rules" && method === "GET") {
     return { success: true, data: RULES };

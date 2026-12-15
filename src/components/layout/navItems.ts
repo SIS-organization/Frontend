@@ -14,6 +14,8 @@ export function pageTitle(pathname: string): string {
   if (pathname.startsWith("/notificari")) return "Notificări";
   if (pathname.startsWith("/plati")) return "Plățile mele";
   if (pathname.startsWith("/sesizari")) return "Sesizări";
+  if (pathname.startsWith("/profil")) return "Profilul meu";
+  if (pathname.startsWith("/ajutor")) return "Ajutor și regulament";
   if (pathname.startsWith("/anulare-rapida")) return "Eliberează locul";
   return "Facilități";
 }

@@ -6,6 +6,7 @@ import TimeGrid, { TimeGridLegend } from "../components/booking/TimeGrid";
 import BookingCheckout from "../components/booking/BookingCheckout";
 import WaitlistJoinPanel from "../components/booking/WaitlistJoinPanel";
 import FacilityReviews from "../components/rating/FacilityReviews";
+import NextFreeSlots from "../components/booking/NextFreeSlots";
 import { useBookings } from "../context/useBookings";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
@@ -267,6 +268,27 @@ export default function FacilityDetailPage() {
               )}
             </div>
           )}
+          <NextFreeSlots
+            facilityId={facility.id}
+            timezone={timezone}
+            version={availabilityVersion}
+            onPick={(slot) => {
+              // Rezervarea directă a intervalului ales: aceeași fereastră ca din calendar.
+              const date = new Intl.DateTimeFormat("en-CA", {
+                timeZone: timezone,
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+              }).format(new Date(slot.startTime));
+              setBookingDone(false);
+              setBookingSlot({
+                facilityId: facility.id,
+                date,
+                slot: { startTime: slot.startTime, endTime: slot.endTime, status: "free", bookable: true },
+              });
+              setBookingModalOpen(true);
+            }}
+          />
           <div className="rounded-xl border border-gray-200 bg-white p-4">
             <h2 className="mb-2 font-semibold">Ai observat o problemă?</h2>
             <p className="text-sm text-muted">Ceva stricat sau periculos la {facility.name}? Spune-i administratorului.</p>

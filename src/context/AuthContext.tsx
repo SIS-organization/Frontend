@@ -72,9 +72,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  // Profilul salvat: meniul și bara de sus arată imediat noul nume.
+  const updateUserName = useCallback((name: string) => {
+    const trimmed = name.trim();
+    if (trimmed) setUser((current) => (current ? { ...current, name: trimmed } : current));
+  }, []);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, loginWithUsv, registerWithUsv, loginAsGuest, logout }),
-    [user, loading, loginWithUsv, registerWithUsv, loginAsGuest, logout],
+    () => ({ user, loading, loginWithUsv, registerWithUsv, loginAsGuest, logout, updateUserName }),
+    [user, loading, loginWithUsv, registerWithUsv, loginAsGuest, logout, updateUserName],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

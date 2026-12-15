@@ -14,6 +14,8 @@ import MyPaymentsPage from "./pages/MyPaymentsPage";
 import NotificationsPage from "./pages/NotificationsPage";
 import QuickCancelPage from "./pages/QuickCancelPage";
 import ReportsPage from "./pages/ReportsPage";
+import ProfilePage from "./pages/ProfilePage";
+import HelpPage from "./pages/HelpPage";
 
 // Zona de administrare se descarcă abia după ce serverul confirmă rolul de administrator.
 const AdminApp = lazy(() => import("./admin/AdminApp"));
@@ -50,6 +52,8 @@ export default function App() {
           <Route path="programari" element={<MyBookingsPage />} />
           <Route path="plati" element={<MyPaymentsPage />} />
           <Route path="sesizari" element={<ReportsPage />} />
+          <Route path="profil" element={<ProfilePage />} />
+          <Route path="ajutor" element={<HelpPage />} />
           <Route path="notificari" element={<NotificationsPage />} />
           <Route path="anulare-rapida/:token" element={<QuickCancelPage />} />
         </Route>

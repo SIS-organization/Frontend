@@ -1,4 +1,4 @@
-import { NavLink } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 import type { AuthRole } from "../../api/auth";
 import { PulseIcon } from "../auth/LoginIcons";
 import { GraduationCapIcon, HelpCircleIcon } from "../common/AppIcons";
@@ -107,11 +107,22 @@ export default function Sidebar() {
       </section>
 
       <div className="mt-auto">
-        <p className="flex items-center gap-2.5 px-2 pb-4 text-[11px] text-white/75">
+        <NavLink
+          to="/ajutor"
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 rounded-lg px-2 py-2 mb-2 text-[11px] hover:bg-white/5 ${isActive ? "text-lime" : "text-white/75"}`
+          }
+        >
           <HelpCircleIcon className="size-[18px]" />
           Ajutor și regulament
-        </p>
-        <div className="flex items-center gap-3 border-t border-white/10 px-1 pt-5">
+        </NavLink>
+        {/* Contul: duce la „Profilul meu”. */}
+        <div className="border-t border-white/10 pt-3">
+        <Link
+          to="/profil"
+          aria-label="Profilul meu"
+          className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-white/5"
+        >
           <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/15 text-[11px] font-semibold">
             {initials(user?.name ?? "")}
           </span>
@@ -119,6 +130,7 @@ export default function Sidebar() {
             <span className="block truncate text-[11px] font-semibold">{user?.name}</span>
             <span className="block truncate text-[9px] text-white/65">{card.account}</span>
           </span>
+        </Link>
         </div>
       </div>
     </aside>
