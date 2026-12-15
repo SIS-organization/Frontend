@@ -1,0 +1,5 @@
+# Fișierele folosite în containerul Linux (KAN-89) păstrează capetele de rând LF
+# și pe Windows, chiar dacă Git transformă restul fișierelor în CRLF.
+Dockerfile     text eol=lf
+.dockerignore  text eol=lf
+nginx.conf     text eol=lf

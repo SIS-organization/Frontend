@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import AuthLayout from "../components/auth/AuthLayout";
 import Button from "../components/common/Button";
+import { homePath } from "../api/auth";
 import { useAuth } from "../context/useAuth";
 import {
   ArrowRightIcon,
@@ -19,14 +20,15 @@ export default function LoginPage() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const redirectTo = (location.state as { from?: string } | null)?.from ?? "/";
+  const requested = (location.state as { from?: string } | null)?.from;
 
   if (loading) {
     return null;
   }
 
   if (user) {
-    return <Navigate to={redirectTo} replace />;
+    // Pagina cerută înainte de autentificare sau pagina de pornire a rolului.
+    return <Navigate to={requested ?? homePath(user)} replace />;
   }
 
   const handleGuestLogin = async () => {

@@ -5,7 +5,7 @@
 
 import { useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
-import { getAuditLog, type AuditEventType, type AuditPage } from "../api";
+import { AUDIT_EVENT_LABEL as EVENT_LABEL, auditResultTone, getAuditLog, type AuditEventType, type AuditPage } from "../api";
 import { bucharestParts, formatClock } from "../time";
 import { Card, secondaryButton } from "./ActivityForm";
 import Pagination from "./Pagination";
@@ -13,27 +13,9 @@ import Pagination from "./Pagination";
 /** Câte intrări pe pagină. */
 const PAGE_SIZE = 20;
 
-/** Denumirea evenimentului, dacă serverul nu trimite un titlu. */
-const EVENT_LABEL: Record<AuditEventType, string> = {
-  maintenance_closure: "Închidere de mentenanță",
-  booking_cancelled: "Rezervare anulată",
-  quota_refunded: "Cotă restituită",
-  notification_sent: "Notificare trimisă",
-  notification_failed: "Notificare eșuată",
-  notification_retried: "Notificare retrimisă",
-  reservation_confirmed: "Rezervare confirmată",
-  activity_created: "Activitate adăugată",
-  activity_updated: "Activitate modificată",
-  activity_cancelled: "Activitate anulată",
-  facility_reopened: "Facilitate redeschisă",
-  user_access_changed: "Acces modificat",
-  user_profile_viewed: "Profil consultat",
-};
-
 /** Culoarea rezultatului: anulările și eșecurile ies în evidență. */
 function resultTone(type: AuditEventType | null) {
-  if (type === "booking_cancelled" || type === "notification_failed") return "text-[#ac443c]";
-  return "text-primary";
+  return auditResultTone(type, "text-primary");
 }
 
 /** „26 nov. 2026 · 14:32” — momentul evenimentului, în ora României. */

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
+import { homePath } from "../api/auth";
 import { ApiError } from "../api/client";
 import AuthLayout from "../components/auth/AuthLayout";
 import { ArrowRightIcon, CircleCheckIcon, ShieldCheckIcon } from "../components/auth/LoginIcons";
@@ -74,7 +75,8 @@ export default function UsvAccountPage() {
   }
 
   if (user) {
-    return <Navigate to={(location.state as { from?: string } | null)?.from ?? "/"} replace />;
+    // Pagina cerută înainte de autentificare sau pagina de pornire a rolului (administratorul: /admin).
+    return <Navigate to={(location.state as { from?: string } | null)?.from ?? homePath(user)} replace />;
   }
 
   const text = copy[mode];

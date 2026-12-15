@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { ChevronDownIcon } from "../common/AppIcons";
 import LogoutConfirmDialog from "../common/LogoutConfirmDialog";
 import { useAuth } from "../../context/useAuth";
@@ -48,6 +48,13 @@ export default function TopBar() {
           {menuOpen && (
             <div className="absolute right-0 top-11 w-48 rounded-xl border border-black/10 bg-white p-1.5 shadow-lg">
               <p className="truncate px-3 py-2 text-xs text-muted">{user?.name}</p>
+              <Link
+                to="/ajutor"
+                onClick={() => setMenuOpen(false)}
+                className="block w-full rounded-lg px-3 py-2 text-left text-sm text-heading hover:bg-bg"
+              >
+                Ajutor și regulament
+              </Link>
               <button
                 type="button"
                 onClick={() => {

@@ -1,7 +1,9 @@
 // Fereastra „Detaliile rezervării” (vederea de administrator).
 // Se deschide din orar („Vezi detaliile rezervării”) și poate fi refolosită de
 // pagina „Rezervări”. Datele vin din GET /admin/bookings/{bookingId}:
-// rezervarea și cota lunară a persoanei (Quota).
+// rezervarea, prețul și plata, și cota lunară a persoanei (Quota).
+// „Vezi plata” înlocuiește fereastra cu „Plata” (PaymentDetailsDialog); „Închide” din plată
+// revine la detaliile rezervării.
 //
 // Fereastra în sine (fundal, Escape, focus, derulare blocată) e AdminDialog.
 // Textele de la server sunt afișate ca text simplu (fără HTML).
@@ -10,7 +12,8 @@ import { useEffect, useState } from "react";
 import { ApiError } from "../../api/client";
 import { getAdminBooking, type BookingDetails, type UserQuota } from "../api";
 import AdminDialog from "./AdminDialog";
-import { BOOKING_STATUS, BOOKING_STATUS_TONE, CANCELLED_BY_LABEL, ROLE_LABEL } from "../bookingText";
+import PaymentDetailsDialog from "./PaymentDetailsDialog";
+import { BOOKING_STATUS, BOOKING_STATUS_TONE, CANCELLED_BY_LABEL, PAYMENT_STATUS, PRICE_TIER_LABEL, ROLE_LABEL, lei } from "../bookingText";
 import { bucharestParts, formatClock, formatDayMonth, formatDayMonthYear, formatTimeRange } from "../time";
 
 
@@ -66,9 +69,20 @@ export default function BookingDetailsDialog(props: {
   onClose: () => void;
   /** Sesiune expirată (401): pagina părinte face delogarea. */
   onUnauthorized: () => void;
+  /** După o rambursare făcută din fereastra plății: pagina părinte își reîncarcă lista. */
+  onPaymentChanged?: () => void;
 }) {
-  const { bookingId, onClose, onUnauthorized } = props;
+  const { bookingId, onClose, onUnauthorized, onPaymentChanged } = props;
   const [result, setResult] = useState<{ id: string; data: BookingDetails | null; error: string | null } | null>(null);
+  // Plata deschisă din detalii (o singură fereastră pe ecran: detaliile se ascund cât e deschisă).
+  const [paymentId, setPaymentId] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  // La o altă rezervare, revenim la detaliile ei.
+  const [shownFor, setShownFor] = useState(bookingId);
+  if (shownFor !== bookingId) {
+    setShownFor(bookingId);
+    setPaymentId(null);
+  }
 
   // Încărcăm detaliile la fiecare deschidere; cererea se anulează dacă fereastra se închide.
   useEffect(() => {
@@ -82,9 +96,23 @@ export default function BookingDetailsDialog(props: {
         else setResult({ id: bookingId, data: null, error: describeError(err) });
       });
     return () => controller.abort();
-  }, [bookingId, onUnauthorized]);
+  }, [bookingId, reload, onUnauthorized]);
 
   if (!bookingId) return null;
+  if (paymentId) {
+    return (
+      <PaymentDetailsDialog
+        paymentId={paymentId}
+        onClose={() => setPaymentId(null)}
+        onUnauthorized={onUnauthorized}
+        onRefunded={() => {
+          // Starea plății din detalii se schimbă: le reîncărcăm și anunțăm pagina.
+          setReload((n) => n + 1);
+          onPaymentChanged?.();
+        }}
+      />
+    );
+  }
   const current = result && result.id === bookingId ? result : null;
   const booking = current?.data ?? null;
 
@@ -130,6 +158,38 @@ export default function BookingDetailsDialog(props: {
               </div>
             ))}
           </dl>
+
+          {/* Prețul și plata (dacă rezervarea are preț). */}
+          {(booking.price !== null || booking.payment) && (
+            <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-bg p-4">
+              <div className="flex flex-col gap-1">
+                <h3 className="text-sm font-semibold text-heading">Plată</h3>
+                <p className="text-[13px] text-heading">
+                  {booking.price !== null ? lei(booking.price) : "—"}
+                  {booking.priceTier && <span className="text-muted"> · {PRICE_TIER_LABEL[booking.priceTier]}</span>}
+                  {booking.payment && (
+                    <span className={`ml-2 rounded-md px-2 py-0.5 text-xs font-semibold ${PAYMENT_STATUS[booking.payment.status].tone}`}>
+                      {PAYMENT_STATUS[booking.payment.status].label}
+                    </span>
+                  )}
+                </p>
+                {booking.payment?.paidAt && <p className="text-xs text-muted">Plătită pe {momentLabel(booking.payment.paidAt)}</p>}
+                {booking.payment?.refundedAmount ? (
+                  <p className="text-xs text-muted">Rambursat: {lei(booking.payment.refundedAmount)}</p>
+                ) : null}
+                {!booking.payment && booking.price === 0 && <p className="text-xs text-muted">Rezervare gratuită, fără plată.</p>}
+              </div>
+              {booking.payment && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentId(booking.payment!.id)}
+                  className="rounded-[7px] bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"
+                >
+                  Vezi plata
+                </button>
+              )}
+            </section>
+          )}
 
           {/* Anularea (dacă e cazul): cine, când, de ce și dacă s-a restituit cota. */}
           {booking.status === "cancelled" && (

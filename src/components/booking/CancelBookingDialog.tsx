@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useScrollLock } from "../../hooks/useScrollLock";
 import Button from "../common/Button";
 import type { Booking } from "../../types";
 import { formatDate, hourLabel } from "../../utils/dates";
@@ -17,6 +18,8 @@ export default function CancelBookingDialog({ booking, canCancel, onClose, onCon
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Cât timp fereastra e deschisă, pagina din spate nu se derulează.
+  useScrollLock(booking !== null);
 
   useEffect(() => {
     const dialog = dialogRef.current;

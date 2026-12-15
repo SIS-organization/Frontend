@@ -25,7 +25,22 @@ const WHERE: { title: string; path: string; description: string }[] = [
     path: "orar",
     description: "Adaugă cursuri și evenimente; gestionează perioadele de mentenanță și redeschiderea.",
   },
+  {
+    title: "Facilități",
+    path: "facilitati",
+    description: "Adaugă facilități, schimbă programul, capacitatea, prețurile și dotările sau dezactivează o facilitate.",
+  },
+  {
+    title: "Sesizări",
+    path: "sesizari",
+    description: "Preia problemele semnalate de utilizatori, răspunde autorului și marchează-le rezolvate.",
+  },
   { title: "Rezervări", path: "rezervari", description: "Consultă programările viitoare, istoricul, anulările și lista de așteptare." },
+  {
+    title: "Plăți",
+    path: "plati",
+    description: "Vezi toate plățile cu totalurile încasate și rambursate, deschide o plată pentru rambursare și exportă luna.",
+  },
   { title: "Utilizatori", path: "utilizatori", description: "Verifică identitatea, eligibilitatea și rezervările asociate." },
   {
     title: "Rapoarte",
@@ -37,7 +52,6 @@ const WHERE: { title: string; path: string; description: string }[] = [
     path: "jurnal",
     description: "Urmărește acțiunile administrative și notificările trimise; vezi alertele nereușite.",
   },
-  { title: "Cont și preferințe", path: "cont", description: "Gestionează contul de administrator și preferințele de notificare." },
 ];
 
 /** Mesajul pentru administrator, după eroarea primită de la server. */

@@ -1,10 +1,12 @@
 import type { ComponentType, SVGProps } from "react";
 import {
+  BuildingIcon,
   CalendarRangeIcon,
   ChartIcon,
   CircleHelpIcon,
   ClipboardListIcon,
-  ShieldCheckIcon,
+  CreditCardIcon,
+  MessageWarningIcon,
   UsersIcon,
 } from "./AdminIcons";
 
@@ -24,14 +26,19 @@ export type AdminSection = {
 };
 
 // Meniul din stânga, în ordinea din Figma („Administrare · Baza sportivă”).
-// Momentan sunt implementate „Orar și incidente”, „Rezervări”, „Utilizatori” și „Ajutor și regulament”.
+// Toate secțiunile sunt implementate; „Cont și preferințe” din Figma a fost scoasă din administrare.
 export const adminSections: AdminSection[] = [
   { path: "orar", label: "Orar și incidente", Icon: CalendarRangeIcon, ready: true },
+  // Nu e în Figma: administrarea facilităților (KAN-82), adăugată după orar.
+  { path: "facilitati", label: "Facilități", Icon: BuildingIcon, ready: true },
+  // Nu e în Figma: sesizările utilizatorilor despre facilități (KAN-109).
+  { path: "sesizari", label: "Sesizări", Icon: MessageWarningIcon, ready: true },
   { path: "rezervari", label: "Rezervări", Icon: ClipboardListIcon, ready: true },
+  // Nu e în Figma: toate plățile, cu totalurile și exportul (GET /admin/payments).
+  { path: "plati", label: "Plăți", Icon: CreditCardIcon, ready: true },
   { path: "utilizatori", label: "Utilizatori", Icon: UsersIcon, ready: true },
-  { path: "rapoarte", label: "Rapoarte", Icon: ChartIcon, ready: false },
-  { path: "jurnal", label: "Jurnal și notificări", Icon: ClipboardListIcon, ready: false },
-  { path: "cont", label: "Cont și preferințe", Icon: ShieldCheckIcon, ready: false },
+  { path: "rapoarte", label: "Rapoarte", Icon: ChartIcon, ready: true },
+  { path: "jurnal", label: "Jurnal și notificări", Icon: ClipboardListIcon, ready: true },
 ];
 
 // Legătura din partea de jos a meniului: „Ajutor și regulament” (/admin/ajutor).

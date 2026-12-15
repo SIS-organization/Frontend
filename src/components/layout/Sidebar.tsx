@@ -1,9 +1,10 @@
-import { NavLink } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 import type { AuthRole } from "../../api/auth";
 import { PulseIcon } from "../auth/LoginIcons";
-import { BellIcon, GraduationCapIcon, HelpCircleIcon } from "../common/AppIcons";
+import { GraduationCapIcon, HelpCircleIcon } from "../common/AppIcons";
 import { useAuth } from "../../context/useAuth";
 import { useBookings } from "../../context/useBookings";
+import { useUnreadNotifications } from "../../hooks/useUnreadNotifications";
 import { monthName } from "../../utils/dates";
 import { navItems } from "./navItems";
 
@@ -42,7 +43,10 @@ function initials(name: string): string {
 // Meniul lateral din design („Comunitatea USV”): navigare, cardul rolului cu cota lunară și contul.
 export default function Sidebar() {
   const { user } = useAuth();
-  const { quota } = useBookings();
+  const { quota, refreshWaitlist } = useBookings();
+  // Insigna „Notificări”; când sosește ceva nou se recitește și lista de așteptare
+  // (o ofertă nouă apare astfel și în „Programările mele”).
+  const unread = useUnreadNotifications(refreshWaitlist);
   const card = roleCard[user?.role ?? "student"];
   const hasQuota = quota && quota.included !== null && quota.included > 0;
   const usedPercent = hasQuota ? Math.min(100, (quota.used / (quota.included ?? 1)) * 100) : 0;
@@ -74,12 +78,16 @@ export default function Sidebar() {
           >
             <Icon className="size-[18px]" />
             {label}
+            {to === "/notificari" && unread > 0 && (
+              <span
+                aria-label={`${unread} necitite`}
+                className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-[#ac443c] px-1.5 text-[10px] font-bold text-white"
+              >
+                {unread > 99 ? "99+" : unread}
+              </span>
+            )}
           </NavLink>
         ))}
-        <span className="flex h-[45px] items-center gap-3 rounded-lg px-3.5 text-[13px] text-white/85">
-          <BellIcon className="size-[18px]" />
-          Notificări
-        </span>
       </nav>
 
       <section className="mt-6 rounded-xl bg-white/[0.04] p-4">
@@ -99,11 +107,22 @@ export default function Sidebar() {
       </section>
 
       <div className="mt-auto">
-        <p className="flex items-center gap-2.5 px-2 pb-4 text-[11px] text-white/75">
+        <NavLink
+          to="/ajutor"
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 rounded-lg px-2 py-2 mb-2 text-[11px] hover:bg-white/5 ${isActive ? "text-lime" : "text-white/75"}`
+          }
+        >
           <HelpCircleIcon className="size-[18px]" />
           Ajutor și regulament
-        </p>
-        <div className="flex items-center gap-3 border-t border-white/10 px-1 pt-5">
+        </NavLink>
+        {/* Contul: duce la „Profilul meu”. */}
+        <div className="border-t border-white/10 pt-3">
+        <Link
+          to="/profil"
+          aria-label="Profilul meu"
+          className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-white/5"
+        >
           <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/15 text-[11px] font-semibold">
             {initials(user?.name ?? "")}
           </span>
@@ -111,6 +130,7 @@ export default function Sidebar() {
             <span className="block truncate text-[11px] font-semibold">{user?.name}</span>
             <span className="block truncate text-[9px] text-white/65">{card.account}</span>
           </span>
+        </Link>
         </div>
       </div>
     </aside>

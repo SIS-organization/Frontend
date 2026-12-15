@@ -8,6 +8,8 @@ export type AuthContextValue = {
   registerWithUsv: (registration: UsvRegistration) => Promise<void>;
   loginAsGuest: () => Promise<void>;
   logout: () => void;
+  /** Numele afișat se schimbă după salvarea profilului (fără o nouă autentificare). */
+  updateUserName: (name: string) => void;
 };
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

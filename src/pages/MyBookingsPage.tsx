@@ -1,8 +1,15 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { ApiError } from "../api/client";
+import type { WaitlistEntry } from "../api/waitlist";
+import { getMyRating, type Rating } from "../api/ratings";
+import RatingDialog from "../components/rating/RatingDialog";
+import { Stars } from "../components/rating/Stars";
 import { ArrowUpRightIcon, DumbbellIcon, TargetIcon, VolleyballIcon, WavesIcon } from "../components/auth/LoginIcons";
 import BookingDetailsDialog from "../components/booking/BookingDetailsDialog";
 import CancelBookingDialog from "../components/booking/CancelBookingDialog";
+import PayBookingDialog from "../components/booking/PayBookingDialog";
+import RescheduleDialog from "../components/booking/RescheduleDialog";
 import QuotaCard from "../components/booking/QuotaCard";
 import WaitlistCard from "../components/booking/WaitlistCard";
 import { CheckCircleIcon, CheckIcon, DoorOpenIcon } from "../components/common/AppIcons";
@@ -18,6 +25,7 @@ import {
   fullDateUpper,
   monthYearLabel,
   relativeDayLabel,
+  slotFromIso,
   weekdayName,
 } from "../utils/bookingDisplay";
 import { canCancelBooking } from "../utils/cancellation";
@@ -45,7 +53,13 @@ function FacilityIcon({ name, className }: { name: string; className?: string })
   }
 }
 
-function StatusPill({ status }: { status: Booking["status"] }) {
+function StatusPill({ booking }: { booking: Booking }) {
+  const { status } = booking;
+  if (status === "upcoming" && booking.awaitingPayment) {
+    return (
+      <span className="rounded-md bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800">Așteaptă plata</span>
+    );
+  }
   if (status === "upcoming") {
     return (
       <span className="inline-flex items-center gap-1 rounded-md bg-[#e3f0ee] px-2 py-1 text-[11px] font-semibold text-primary">
@@ -65,7 +79,15 @@ function StatusPill({ status }: { status: Booking["status"] }) {
   );
 }
 
-function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (booking: Booking) => void }) {
+type HistoryProps = {
+  items: Booking[];
+  onDetails: (booking: Booking) => void;
+  /** Evaluările rezervărilor încheiate: `undefined` = se încarcă, `null` = neevaluată. */
+  ratings: Record<string, Rating | null | undefined>;
+  onRate: (booking: Booking) => void;
+};
+
+function HistoryTable({ items, onDetails, ratings, onRate }: HistoryProps) {
   if (items.length === 0) {
     return <p className="rounded-2xl border border-black/10 bg-white p-6 text-sm text-muted">Nu ai încă rezervări în istoric.</p>;
   }
@@ -78,6 +100,7 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
             <th className="px-5 pb-6 pt-3 font-normal">Data</th>
             <th className="px-5 pb-6 pt-3 font-normal">Interval</th>
             <th className="px-5 pb-6 pt-3 font-normal">Stare</th>
+            <th className="px-5 pb-6 pt-3 font-normal">Evaluare</th>
             <th className="px-5 pb-6 pt-3" />
           </tr>
         </thead>
@@ -88,7 +111,24 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
               <td className="px-5 py-5 text-muted">{dayMonthYearLabel(b.date)}</td>
               <td className="px-5 py-5 text-heading">{interval(b)}</td>
               <td className="px-5 py-5">
-                <StatusPill status={b.status} />
+                <StatusPill booking={b} />
+              </td>
+              <td className="px-5 py-5">
+                {/* Doar rezervările încheiate (nu cele anulate) se pot evalua. */}
+                {b.status !== "past" ? (
+                  <span className="text-muted">—</span>
+                ) : ratings[b.id] === undefined ? (
+                  <span className="text-muted">…</span>
+                ) : ratings[b.id] ? (
+                  <button type="button" onClick={() => onRate(b)} className="inline-flex items-center gap-2 hover:underline">
+                    <Stars value={ratings[b.id]?.score ?? 0} />
+                    <span className="text-[12px] font-semibold text-primary">Modifică</span>
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => onRate(b)} className="font-semibold text-primary hover:underline">
+                    Evaluează
+                  </button>
+                )}
               </td>
               <td className="px-5 py-5 text-right">
                 <button
@@ -110,13 +150,48 @@ function HistoryTable({ items, onDetails }: { items: Booking[]; onDetails: (book
 
 export default function MyBookingsPage() {
   const [tab, setTab] = useState<TabKey>("upcoming");
-  const { bookings, cancelBooking, releaseEarly, quota, quotaError, bookingsError, waitlist, leaveWaitlist } =
-    useBookings();
+  const {
+    bookings,
+    addBooking,
+    cancelBooking,
+    releaseEarly,
+    quota,
+    quotaError,
+    bookingsError,
+    waitlist,
+    leaveWaitlist,
+    acceptOffer,
+    declineOffer,
+  } = useBookings();
   const now = useNow();
   const [toCancel, setToCancel] = useState<{ booking: Booking; canCancel: boolean } | null>(null);
   const [releasingId, setReleasingId] = useState<string | null>(null);
   const [actionResult, setActionResult] = useState<{ text: string; error?: boolean } | null>(null);
   const [details, setDetails] = useState<Booking | null>(null);
+  // „Vezi rezervarea” din notificări: /programari?rezervare={id} deschide detaliile ei
+  // (de îndată ce lista de rezervări s-a încărcat). La închidere, parametrul dispare.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedId = searchParams.get("rezervare");
+  const linkedBooking = linkedId ? (bookings.find((b) => b.id === linkedId) ?? null) : null;
+  const shownDetails = details ?? linkedBooking;
+  const closeDetails = () => {
+    setDetails(null);
+    if (linkedId) setSearchParams({}, { replace: true });
+  };
+  // Rezervarea neplătită pentru care e deschisă fereastra de plată.
+  const [toPay, setToPay] = useState<Booking | null>(null);
+  // Rezervarea pentru care e deschisă fereastra „Mută rezervarea”.
+  const [toMove, setToMove] = useState<Booking | null>(null);
+  /**
+   * Se poate muta o rezervare confirmată (nu una care așteaptă plata), cu cel puțin
+   * 2 ore până la început – aceeași regulă ca pe server (MODIFICATION_WINDOW_EXPIRED).
+   */
+  const canMove = (b: Booking) =>
+    b.status === "upcoming" && !b.awaitingPayment && b.source?.status === "confirmed" && canCancelBooking(b, now);
+  const openMoveDialog = (b: Booking) => {
+    setActionResult(null);
+    setToMove(b);
+  };
 
   const upcoming = bookings
     .filter((b) => b.status === "upcoming")
@@ -126,7 +201,35 @@ export default function MyBookingsPage() {
     .sort((a, b) => startOf(b).getTime() - startOf(a).getTime());
   const [featured, ...others] = upcoming;
 
+  // Evaluările rezervărilor încheiate (din istoric) și rezervarea care se evaluează acum.
+  const [ratings, setRatings] = useState<Record<string, Rating | null>>({});
+  const [toRate, setToRate] = useState<Booking | null>(null);
+  // Rezervările încheiate al căror stadiu de evaluare nu e încă citit (cel mult 30, cele mai noi).
+  const unrated = history
+    .filter((b) => b.status === "past" && !(b.id in ratings))
+    .slice(0, 30)
+    .map((b) => b.id)
+    .join(",");
+  useEffect(() => {
+    if (!unrated) return;
+    const controller = new AbortController();
+    // GET /bookings/{id}/rating pentru fiecare; o eroare lasă rândul cu „Evaluează”.
+    void Promise.all(
+      unrated.split(",").map((id) =>
+        getMyRating(id, controller.signal)
+          .then((rating) => [id, rating] as const)
+          .catch(() => [id, null] as const),
+      ),
+    ).then((pairs) => {
+      if (!controller.signal.aborted) setRatings((current) => ({ ...current, ...Object.fromEntries(pairs) }));
+    });
+    return () => controller.abort();
+  }, [unrated]);
+
+
+  // O rezervare neplătită nu este încă confirmată: bannerul apare abia după plată.
   const justConfirmed = upcoming
+    .filter((b) => !b.awaitingPayment)
     .filter((b) => b.createdAt && now.getTime() - new Date(b.createdAt).getTime() < CONFIRMATION_WINDOW_MS)
     .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())[0];
 
@@ -164,6 +267,63 @@ export default function MyBookingsPage() {
     }
   };
 
+  /**
+   * Acceptarea unei oferte din lista de așteptare. O rezervare nouă cu preț vine
+   * „neplătită” și apare la „Urmează” cu butonul „Plătește acum”; o mutare păstrează
+   * plata rezervării vechi și este confirmată pe loc.
+   */
+  const handleAcceptOffer = async (entry: WaitlistEntry) => {
+    setActionResult(null);
+    try {
+      const booking = await acceptOffer(entry.id);
+      const slot = `${entry.facility.name}, ${relativeDayLabel(slotFromIso(entry.startTime).date)} la ${clockLabel(new Date(entry.startTime))}`;
+      setActionResult({
+        text:
+          booking.status === "pending_payment"
+            ? `Ai primit intervalul ${slot} (${booking.code}). Plătește rezervarea${
+                booking.paymentDueAt ? ` până la ${clockLabel(new Date(booking.paymentDueAt))}` : ""
+              }, altfel intervalul se eliberează.`
+            : entry.replaceBookingId
+              ? `Rezervarea a fost mutată: ${slot} (${booking.code}). Ora veche s-a eliberat.`
+              : `Rezervarea ${booking.code} este confirmată: ${slot}.`,
+      });
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : undefined;
+      setActionResult({
+        error: true,
+        text:
+          code === "SLOT_NO_LONGER_AVAILABLE"
+            ? "Intervalul a fost ocupat între timp. Rezervarea ta rămâne neschimbată și ești în continuare pe listă."
+            : code === "OFFER_EXPIRED" || code === "NO_ACTIVE_OFFER"
+              ? "Oferta nu mai este valabilă (a expirat sau a trecut la următorul de pe listă)."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Oferta nu a putut fi acceptată. Încearcă din nou.",
+      });
+    }
+  };
+
+  /** Refuzul ofertei: locul trece la următorul de pe listă. */
+  const handleDeclineOffer = async (entry: WaitlistEntry) => {
+    setActionResult(null);
+    try {
+      await declineOffer(entry.id);
+      setActionResult({
+        text: entry.replaceBookingId
+          ? "Ți-ai păstrat ora. Oferta a trecut la următorul de pe listă."
+          : "Ai refuzat oferta. Locul a trecut la următorul de pe listă.",
+      });
+    } catch (error) {
+      setActionResult({
+        error: true,
+        text:
+          error instanceof ApiError && (error.code === "OFFER_EXPIRED" || error.code === "NO_ACTIVE_OFFER")
+            ? "Oferta nu mai este valabilă."
+            : "Răspunsul nu a putut fi trimis. Încearcă din nou.",
+      });
+    }
+  };
+
   // Ora de la care s-ar elibera locul: acum (rotunjit la 5 minute) dacă rezervarea a început, altfel la jumătatea ei.
   const releaseFrom = (b: Booking) => {
     const start = startOf(b);
@@ -195,7 +355,7 @@ export default function MyBookingsPage() {
             <p className="text-[15px] text-heading">Rezervare confirmată. Ne vedem la antrenament!</p>
             <p className="mt-0.5 text-[12px] text-primary">
               {justConfirmed.facilityName} · {dayMonthYearLabel(justConfirmed.date).replace(/ \d{4}$/, "")},{" "}
-              {interval(justConfirmed)} · Confirmarea a fost trimisă prin e-mail și push.
+              {interval(justConfirmed)} · Confirmarea a fost trimisă prin e-mail.
             </p>
           </div>
           <span className="hidden text-[12px] font-semibold text-primary sm:inline">{justConfirmed.code}</span>
@@ -250,7 +410,7 @@ export default function MyBookingsPage() {
                           <FacilityIcon name={featured.facilityName} className="size-7 text-primary" />
                           {featured.facilityName}
                         </h2>
-                        <StatusPill status={featured.status} />
+                        <StatusPill booking={featured} />
                       </div>
                       <div className="mt-6 flex flex-col gap-5 md:flex-row md:items-center">
                         <div className="flex-1">
@@ -267,7 +427,23 @@ export default function MyBookingsPage() {
                           )}
                         </div>
                       </div>
+                      {featured.awaitingPayment && (
+                        <p className="mt-5 rounded-lg bg-amber-50 px-4 py-3 text-[13px] text-amber-900">
+                          Intervalul este păstrat pentru tine
+                          {featured.paymentDueAt ? ` până la ${clockLabel(new Date(featured.paymentDueAt))}` : ""}. Dacă nu
+                          plătești până atunci, se eliberează.
+                        </p>
+                      )}
                       <div className="mt-6 flex flex-wrap gap-3 border-t border-black/10 pt-6">
+                        {featured.awaitingPayment && featured.source && (
+                          <button
+                            type="button"
+                            onClick={() => setToPay(featured)}
+                            className="h-9 rounded-lg bg-primary px-3.5 text-[13px] font-semibold text-white hover:opacity-90"
+                          >
+                            Plătește acum
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDetails(featured)}
@@ -283,6 +459,15 @@ export default function MyBookingsPage() {
                             className="h-9 rounded-lg border border-black/10 bg-white px-3.5 text-[13px] font-semibold text-heading hover:bg-bg disabled:opacity-50"
                           >
                             {releasingId === featured.id ? "Se eliberează…" : "Eliberează anticipat"}
+                          </button>
+                        )}
+                        {canMove(featured) && (
+                          <button
+                            type="button"
+                            onClick={() => openMoveDialog(featured)}
+                            className="h-9 rounded-lg border border-black/10 bg-white px-3.5 text-[13px] font-semibold text-heading hover:bg-bg"
+                          >
+                            Mută rezervarea
                           </button>
                         )}
                         <button
@@ -332,7 +517,16 @@ export default function MyBookingsPage() {
                         {weekdayName(b.date)} · {interval(b)} · 60 minute
                       </p>
                     </div>
-                    <StatusPill status={b.status} />
+                    <StatusPill booking={b} />
+                    {b.awaitingPayment && b.source && (
+                      <button
+                        type="button"
+                        onClick={() => setToPay(b)}
+                        className="text-[13px] font-semibold text-primary hover:underline"
+                      >
+                        Plătește
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setDetails(b)}
@@ -341,6 +535,15 @@ export default function MyBookingsPage() {
                       Detalii
                       <ArrowUpRightIcon className="size-3" />
                     </button>
+                    {canMove(b) && (
+                      <button
+                        type="button"
+                        onClick={() => openMoveDialog(b)}
+                        className="text-[13px] font-semibold text-heading hover:underline"
+                      >
+                        Mută
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openCancelDialog(b)}
@@ -354,7 +557,9 @@ export default function MyBookingsPage() {
             </>
           )}
 
-          {tab === "history" && <HistoryTable items={history} onDetails={setDetails} />}
+          {tab === "history" && (
+            <HistoryTable items={history} onDetails={setDetails} ratings={ratings} onRate={setToRate} />
+          )}
 
           {tab === "waitlist" &&
             (waitlist.length === 0 ? (
@@ -362,14 +567,29 @@ export default function MyBookingsPage() {
                 Nu ești pe nicio listă de așteptare.
               </p>
             ) : (
-              waitlist.map((entry) => <WaitlistCard key={entry.id} entry={entry} bookings={bookings} onLeave={leaveWaitlist} />)
+              waitlist.map((entry) => (
+                <WaitlistCard
+                  key={entry.id}
+                  entry={entry}
+                  bookings={bookings}
+                  onLeave={leaveWaitlist}
+                  onAccept={handleAcceptOffer}
+                  onDecline={handleDeclineOffer}
+                />
+              ))
             ))}
         </div>
 
         <aside className="flex flex-col gap-5">
           <QuotaCard quota={quota} error={quotaError} />
           {tab !== "waitlist" && waitlist[0] && (
-            <WaitlistCard entry={waitlist[0]} bookings={bookings} onLeave={leaveWaitlist} />
+            <WaitlistCard
+              entry={waitlist[0]}
+              bookings={bookings}
+              onLeave={leaveWaitlist}
+              onAccept={handleAcceptOffer}
+              onDecline={handleDeclineOffer}
+            />
           )}
         </aside>
       </div>
@@ -380,22 +600,39 @@ export default function MyBookingsPage() {
             <h2 className="text-[22px] text-heading">Istoric recent</h2>
             <span className="text-[12px] text-muted">{monthYearLabel(now)}</span>
           </div>
-          <HistoryTable items={history.slice(0, 5)} onDetails={setDetails} />
+          <HistoryTable items={history.slice(0, 5)} onDetails={setDetails} ratings={ratings} onRate={setToRate} />
         </section>
       )}
 
       <BookingDetailsDialog
-        bookingId={details?.id ?? null}
-        onClose={() => setDetails(null)}
+        bookingId={shownDetails?.id ?? null}
+        onClose={closeDetails}
         onCancel={
-          details?.status === "upcoming"
+          shownDetails?.status === "upcoming"
             ? () => {
-                const booking = details;
-                setDetails(null);
+                const booking = shownDetails;
+                closeDetails();
                 openCancelDialog(booking);
               }
             : undefined
         }
+      />
+
+      <RatingDialog
+        booking={toRate}
+        onClose={() => setToRate(null)}
+        onChanged={(id, rating) => {
+          setRatings((current) => ({ ...current, [id]: rating }));
+          setActionResult({ text: rating ? "Mulțumim! Evaluarea a fost salvată." : "Evaluarea a fost retrasă." });
+        }}
+      />
+
+      <RescheduleDialog booking={toMove} onClose={() => setToMove(null)} onMoved={(text) => setActionResult({ text })} />
+
+      <PayBookingDialog
+        booking={toPay?.source ?? null}
+        onUpdated={addBooking}
+        onClose={() => setToPay(null)}
       />
 
       <CancelBookingDialog

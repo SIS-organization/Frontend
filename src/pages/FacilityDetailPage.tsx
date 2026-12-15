@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import Button from "../components/common/Button";
 import Modal from "../components/common/Modal";
-import TimeGrid from "../components/booking/TimeGrid";
+import TimeGrid, { TimeGridLegend } from "../components/booking/TimeGrid";
 import BookingCheckout from "../components/booking/BookingCheckout";
+import WaitlistJoinPanel from "../components/booking/WaitlistJoinPanel";
+import FacilityReviews from "../components/rating/FacilityReviews";
+import NextFreeSlots from "../components/booking/NextFreeSlots";
+import { useBookings } from "../context/useBookings";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
 
@@ -19,6 +23,7 @@ function timeLabel(value: string, timezone: string) {
 
 export default function FacilityDetailPage() {
   const { id } = useParams();
+  const { addBooking, waitlist } = useBookings();
   const [facilityLoad, setFacilityLoad] = useState<{
     id: string;
     facility: Facility | null;
@@ -114,6 +119,14 @@ export default function FacilityDetailPage() {
   }
 
   const timezone = facility.timezone ?? "Europe/Bucharest";
+  // Intervalele pe care sunt deja pe lista de așteptare apar în calendar ca „Pe listă”.
+  const myWaitlistLabel = (slot: SlotCell) => {
+    const entry = waitlist.find(
+      (item) => item.facility.id === facility.id && Date.parse(item.startTime) === Date.parse(slot.startTime),
+    );
+    if (!entry) return null;
+    return entry.status === "offered" ? "Ofertă pentru tine" : `Pe listă · #${entry.position ?? "–"}`;
+  };
   const closeBookingModal = () => {
     if (bookingBusy) return;
     setBookingModalOpen(false);
@@ -162,85 +175,129 @@ export default function FacilityDetailPage() {
       </header>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
-        <section className="rounded-xl border border-gray-200 bg-white p-4">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium">
-              {formatDate(from)} – {formatDate(to)}
-            </p>
-            <div className="flex items-center gap-2">
-              <Button variant="outline" onClick={() => changeWeek(0)}>Astăzi</Button>
-              <Button
-                variant="outline"
-                onClick={() => changeWeek(offset - 1)}
-                aria-label="Săptămâna anterioară"
-              >
-                ←
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => changeWeek(offset + 1)}
-                aria-label="Săptămâna următoare"
-              >
-                →
-              </Button>
+        <div className="flex min-w-0 flex-col gap-6">
+          <section className="rounded-xl border border-gray-200 bg-white p-4">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium">
+                {formatDate(from)} – {formatDate(to)}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={() => changeWeek(0)}>Astăzi</Button>
+                <Button
+                  variant="outline"
+                  onClick={() => changeWeek(offset - 1)}
+                  aria-label="Săptămâna anterioară"
+                >
+                  ←
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => changeWeek(offset + 1)}
+                  aria-label="Săptămâna următoare"
+                >
+                  →
+                </Button>
+              </div>
             </div>
-          </div>
 
-          {availabilityError && (
-            <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-              Disponibilitatea nu a putut fi încărcată: {availabilityError}
+            {availabilityError && (
+              <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                Disponibilitatea nu a putut fi încărcată: {availabilityError}
+              </p>
+            )}
+            {loadingAvailability ? (
+              <p className="py-6 text-center text-sm text-muted">Se încarcă disponibilitatea…</p>
+            ) : !availabilityError && days.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted">Nu există intervale publicate pentru această săptămână.</p>
+            ) : (
+              <TimeGrid
+                days={days}
+                timezone={timezone}
+                selectedStartTime={currentSelection?.slot.startTime ?? null}
+                onSelect={(date, slot) => setSelected({ facilityId: facility.id, date, slot })}
+                cellLabel={myWaitlistLabel}
+              />
+            )}
+
+            <TimeGridLegend />
+            <p className="mt-3 text-xs text-muted">
+              Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării. Pe un interval
+              ocupat te poți înscrie pe lista de așteptare.
             </p>
-          )}
-          {loadingAvailability ? (
-            <p className="py-6 text-center text-sm text-muted">Se încarcă disponibilitatea…</p>
-          ) : !availabilityError && days.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted">Nu există intervale publicate pentru această săptămână.</p>
-          ) : (
-            <TimeGrid
-              days={days}
-              timezone={timezone}
-              selectedStartTime={currentSelection?.slot.startTime ?? null}
-              onSelect={(date, slot) => setSelected({ facilityId: facility.id, date, slot })}
-            />
-          )}
+          </section>
 
-          <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-gray-100 pt-4 text-xs text-muted">
-            <span><i className="mr-1 inline-block h-3 w-3 rounded border border-gray-300 bg-white" />Liber</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-primary" />Selectat</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-gray-200" />Ocupat</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-blue-100" />Activitate USV</span>
-            <span><i className="mr-1 inline-block h-3 w-3 rounded bg-amber-100" />Mentenanță</span>
-          </div>
-          <p className="mt-3 text-xs text-muted">
-            Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării.
-          </p>
-        </section>
+          {/* Evaluările altor utilizatori (media și comentariile), sub calendar. */}
+          <FacilityReviews facilityId={facility.id} />
+        </div>
 
         <aside className="flex flex-col gap-4">
+          {currentSelection?.slot.status === "booked" ? (
+            // Interval ocupat de altcineva: înscrierea pe lista de așteptare.
+            <WaitlistJoinPanel
+              key={currentSelection.slot.startTime}
+              facility={{ id: facility.id, name: facility.name }}
+              date={currentSelection.date}
+              slot={currentSelection.slot}
+              timezone={timezone}
+              onSlotChanged={refreshAvailability}
+            />
+          ) : (
+            <div className="rounded-xl border border-gray-200 bg-white p-4">
+              <h2 className="mb-2 font-semibold">Intervalul selectat</h2>
+              {currentSelection ? (
+                <>
+                  <p className="text-sm">{facility.name}</p>
+                  <p className="mt-1 text-sm text-muted">
+                    {formatDate(currentSelection.date)}, {timeLabel(currentSelection.slot.startTime, timezone)}–
+                    {timeLabel(currentSelection.slot.endTime, timezone)}
+                  </p>
+                  {currentSelection.slot.label && <p className="mt-2 text-sm text-muted">{currentSelection.slot.label}</p>}
+                  <Button
+                    className="mt-4 w-full"
+                    onClick={() => {
+                      setBookingDone(false);
+                      setBookingSlot(currentSelection);
+                      setBookingModalOpen(true);
+                    }}
+                  >
+                    Rezervă acest interval
+                  </Button>
+                </>
+              ) : (
+                <p className="text-sm text-muted">Alege un interval liber din calendar pentru a-l rezerva sau unul ocupat pentru lista de așteptare.</p>
+              )}
+            </div>
+          )}
+          <NextFreeSlots
+            facilityId={facility.id}
+            timezone={timezone}
+            version={availabilityVersion}
+            onPick={(slot) => {
+              // Rezervarea directă a intervalului ales: aceeași fereastră ca din calendar.
+              const date = new Intl.DateTimeFormat("en-CA", {
+                timeZone: timezone,
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+              }).format(new Date(slot.startTime));
+              setBookingDone(false);
+              setBookingSlot({
+                facilityId: facility.id,
+                date,
+                slot: { startTime: slot.startTime, endTime: slot.endTime, status: "free", bookable: true },
+              });
+              setBookingModalOpen(true);
+            }}
+          />
           <div className="rounded-xl border border-gray-200 bg-white p-4">
-            <h2 className="mb-2 font-semibold">Intervalul selectat</h2>
-            {currentSelection ? (
-              <>
-                <p className="text-sm">{facility.name}</p>
-                <p className="mt-1 text-sm text-muted">
-                  {formatDate(currentSelection.date)}, {timeLabel(currentSelection.slot.startTime, timezone)}–
-                  {timeLabel(currentSelection.slot.endTime, timezone)}
-                </p>
-                {currentSelection.slot.label && <p className="mt-2 text-sm text-muted">{currentSelection.slot.label}</p>}
-                <Button
-                  className="mt-4 w-full"
-                  onClick={() => {
-                    setBookingDone(false);
-                    setBookingSlot(currentSelection);
-                    setBookingModalOpen(true);
-                  }}
-                >
-                  Rezervă acest interval
-                </Button>
-              </>
-            ) : (
-              <p className="text-sm text-muted">Alege un interval liber din calendar pentru a vedea detaliile.</p>
-            )}
+            <h2 className="mb-2 font-semibold">Ai observat o problemă?</h2>
+            <p className="text-sm text-muted">Ceva stricat sau periculos la {facility.name}? Spune-i administratorului.</p>
+            <Link
+              to={`/sesizari?facilitate=${encodeURIComponent(facility.id)}`}
+              className="mt-3 inline-block text-sm font-semibold text-primary hover:underline"
+            >
+              Trimite o sesizare →
+            </Link>
           </div>
           <div className="rounded-xl border border-gray-200 bg-white p-4">
             <h2 className="mb-2 font-semibold">Disponibilitate actualizată</h2>
@@ -264,8 +321,12 @@ export default function FacilityDetailPage() {
             slot={{ date: bookingSlot.date, startTime: bookingSlot.slot.startTime, endTime: bookingSlot.slot.endTime }}
             timezone={timezone}
             onBusyChange={setBookingBusy}
-            onBooked={refreshAvailability}
+            onBooked={(booking) => {
+              addBooking(booking); // apare imediat în „Programările mele”
+              refreshAvailability();
+            }}
             onSlotUnavailable={refreshAvailability}
+            onPaid={addBooking}
             onDone={() => setBookingDone(true)}
             onClose={closeBookingModal}
           />

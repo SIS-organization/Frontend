@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Badge from "../components/common/Badge";
+import { Stars } from "../components/rating/Stars";
+import { formatAverage } from "../api/ratings";
 import { getFacilities, type AmenityCode, type Facility, type SportCode } from "../api/facilities";
+import { getAmenities, getSports } from "../api/catalog";
 import { useBookings } from "../context/useBookings";
 import { formatDate, hourLabel, toISO } from "../utils/dates";
 
-const sports: Array<{ label: string; code?: SportCode }> = [
-  { label: "Toate sporturile" },
+// Filtrele vin de la server (GET /sports, GET /amenities). Listele de mai jos sunt doar
+// rezerva folosită până răspunde serverul sau dacă cererea eșuează, ca filtrele să nu dispară.
+const FALLBACK_SPORTS: Array<{ label: string; code: SportCode }> = [
   { label: "Fotbal", code: "football" },
   { label: "Fitness", code: "fitness" },
   { label: "Bazin", code: "swimming" },
@@ -15,7 +19,7 @@ const sports: Array<{ label: string; code?: SportCode }> = [
   { label: "Tenis", code: "tennis" },
 ];
 
-const amenities: Array<{ label: string; code: AmenityCode }> = [
+const FALLBACK_AMENITIES: Array<{ label: string; code: AmenityCode }> = [
   { label: "Vestiare", code: "changing_rooms" },
   { label: "Dușuri", code: "showers" },
   { label: "Accesibilitate", code: "accessibility" },
@@ -58,6 +62,26 @@ export default function FacilitiesPage() {
   const [sport, setSport] = useState<SportCode | undefined>();
   const [selectedAmenities, setSelectedAmenities] = useState<AmenityCode[]>([]);
   const [date, setDate] = useState(() => toISO(new Date()));
+  // Opțiunile filtrelor: de la server, cu lista din cod ca rezervă.
+  const [sportOptions, setSportOptions] = useState(FALLBACK_SPORTS);
+  const [amenityOptions, setAmenityOptions] = useState(FALLBACK_AMENITIES);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // Codurile serverului sunt cele pe care le înțelege filtrul GET /facilities.
+    getSports(controller.signal)
+      .then((items) => {
+        if (items.length > 0) setSportOptions(items.map((i) => ({ label: i.label, code: i.code as SportCode })));
+      })
+      .catch(() => undefined);
+    getAmenities(controller.signal)
+      .then((items) => {
+        if (items.length > 0) setAmenityOptions(items.map((i) => ({ label: i.label, code: i.code as AmenityCode })));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  const sports: Array<{ label: string; code?: SportCode }> = [{ label: "Toate sporturile" }, ...sportOptions];
   const nextBooking = bookings
     .filter((booking) => booking.status === "upcoming")
     .sort((a, b) => a.date.localeCompare(b.date) || a.hour - b.hour)[0];
@@ -158,7 +182,7 @@ export default function FacilitiesPage() {
           <fieldset className="mb-5">
             <legend className="mb-2 text-sm font-medium">Dotări</legend>
             <div className="flex flex-wrap gap-2">
-              {amenities.map((item) => {
+              {amenityOptions.map((item) => {
                 const checked = selectedAmenities.includes(item.code);
                 return (
                   <label
@@ -213,6 +237,13 @@ export default function FacilitiesPage() {
                     />
                   </div>
                   <h2 className="text-lg font-semibold">{facility.name}</h2>
+                  {facility.rating && facility.rating.average !== null && facility.rating.count > 0 && (
+                    <p className="mt-0.5 flex items-center gap-1.5 text-sm text-muted">
+                      <Stars value={facility.rating.average} size="size-3.5" />
+                      <span className="font-semibold text-heading">{formatAverage(facility.rating.average)}</span>
+                      <span>({facility.rating.count})</span>
+                    </p>
+                  )}
                   {facility.description && <p className="mt-1 text-sm text-muted">{facility.description}</p>}
                   <div className="my-3 flex flex-wrap gap-1">
                     {facility.amenities.map((item) => <Badge key={item.code} text={item.label} />)}

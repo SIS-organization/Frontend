@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import Modal from "../common/Modal";
 import Button from "../common/Button";
 import { getBookingDetails, type BookingResponse } from "../../api/bookings";
-import { formatLei, getPayment, type CancellationSource, type Payment, type PaymentStatus } from "../../api/payments";
+import ReceiptButton from "./ReceiptButton";
+import { formatLei, getPayment, hasReceipt, type CancellationSource, type Payment, type PaymentStatus } from "../../api/payments";
 
 // Fereastra „Detalii” din Programările mele: rezervarea (GET /bookings/{id}) și plata ei
 // (GET /payments/{id}) – cardul, suma, tariful, chitanța și eventualele rambursări.
@@ -166,6 +167,11 @@ export default function BookingDetailsDialog({ bookingId, onClose, onCancel }: P
                 )}
                 {(payment?.paidAt ?? summary?.paidAt) && <Row label="Plătită pe">{dateTime((payment?.paidAt ?? summary?.paidAt) as string)}</Row>}
                 {payment?.receiptNumber && <Row label="Nr. chitanță">{payment.receiptNumber}</Row>}
+                {payment && hasReceipt(payment) && (
+                  <Row label="Chitanță">
+                    <ReceiptButton paymentId={payment.id} receiptNumber={payment.receiptNumber} />
+                  </Row>
+                )}
                 {shownPaymentStatus === "pending" && (payment?.expiresAt ?? booking.paymentDueAt) && (
                   <Row label="Plătește până la">{dateTime((payment?.expiresAt ?? booking.paymentDueAt) as string)}</Row>
                 )}

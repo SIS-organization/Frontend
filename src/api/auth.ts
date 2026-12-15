@@ -10,6 +10,8 @@ export type AuthSession = {
 
 export type LoginResponse = {
   token: string;
+  /** Token-ul de reînnoire a sesiunii (backend-ul real; mock-ul nu îl are). */
+  refreshToken?: string;
   user: AuthSession;
 };
 
@@ -50,11 +52,17 @@ export function toAuthSession(raw: unknown): AuthSession {
   return { userId: String(id), name: data.name.trim(), role };
 }
 
+/** Pagina de pornire după autentificare: administratorul ajunge în zona lui. */
+export function homePath(session: AuthSession): string {
+  return session.role === "admin" ? "/admin" : "/";
+}
+
 function toLoginResponse(raw: LoginResponse): LoginResponse {
   if (!raw || typeof raw.token !== "string" || raw.token === "") {
     throw new Error("Răspuns invalid la autentificare.");
   }
-  return { token: raw.token, user: toAuthSession(raw.user) };
+  const refreshToken = typeof raw.refreshToken === "string" && raw.refreshToken !== "" ? raw.refreshToken : undefined;
+  return { token: raw.token, refreshToken, user: toAuthSession(raw.user) };
 }
 
 export async function getCurrentUser(options: { signal?: AbortSignal } = {}): Promise<AuthSession> {

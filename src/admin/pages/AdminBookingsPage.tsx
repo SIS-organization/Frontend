@@ -3,7 +3,9 @@
 // Spre deosebire de orar (o singură zi, pe ore), aici administratorul:
 //   - caută după nume sau cod (ex. USV-1130-185);
 //   - filtrează după facilitate și perioadă;
-//   - deschide detaliile unei rezervări sau o anulează (aceleași ferestre ca în orar);
+//   - vede prețul și starea plății fiecărei rezervări;
+//   - deschide detaliile unei rezervări, plata ei („Plată” → GET /admin/payments/{id}, cu
+//     rambursare manuală) sau o anulează (aceleași ferestre ca în orar);
 //   - vede lista de așteptare și exportă lista afișată.
 //
 // File:
@@ -34,11 +36,21 @@ import {
   type FacilityKind,
   type WaitlistItem,
 } from "../api";
-import { BOOKING_STATUS, BOOKING_STATUS_TONE, CANCELLED_BY_LABEL, ROLE_LABEL, WAITLIST_STATUS } from "../bookingText";
+import {
+  BOOKING_STATUS,
+  BOOKING_STATUS_TONE,
+  CANCELLED_BY_LABEL,
+  PAYMENT_STATUS,
+  PRICE_TIER_LABEL,
+  ROLE_LABEL,
+  WAITLIST_STATUS,
+  lei,
+} from "../bookingText";
 import { Card, DateInput, Select, input, secondaryButton } from "../components/ActivityForm";
 import BookingDetailsDialog from "../components/BookingDetailsDialog";
 import CancelBookingDialog from "../components/CancelBookingDialog";
 import Pagination from "../components/Pagination";
+import PaymentDetailsDialog from "../components/PaymentDetailsDialog";
 import WaitlistDetailsDialog from "../components/WaitlistDetailsDialog";
 import { buildCsv, saveFile } from "../download";
 import { bucharestParts, formatClock, formatDayMonth, formatTimeRange, formatWeekday, isValidIsoDate, todayInBucharest } from "../time";
@@ -48,7 +60,7 @@ const PAGE_SIZE = 20;
 /** Cât așteptăm după ultima tastă înainte de căutare (ms). */
 const SEARCH_DELAY = 350;
 /** Statusurile în care o rezervare mai poate fi anulată de administrator. */
-const CANCELLABLE: readonly AdminBooking["status"][] = ["confirmed", "in_verification", "awaiting_transfer"];
+const CANCELLABLE: readonly AdminBooking["status"][] = ["confirmed", "pending_payment", "in_verification", "awaiting_transfer"];
 
 /** Filele paginii: cele trei de rezervări și lista de așteptare. */
 type PageTab = BookingsTab | "waitlist";
@@ -133,6 +145,9 @@ export default function AdminBookingsPage() {
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const closeDetails = useCallback(() => setDetailsId(null), []);
   const [cancelTarget, setCancelTarget] = useState<AdminBooking | null>(null);
+  // Plata deschisă din coloana „Acțiune”.
+  const [paymentId, setPaymentId] = useState<string | null>(null);
+  const reloadList = useCallback(() => setReload((n) => n + 1), []);
   const [waitlistEntry, setWaitlistEntry] = useState<WaitlistItem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -431,7 +446,7 @@ export default function AdminBookingsPage() {
 
           {/* Rezervările (Viitoare / Istoric / Anulate). */}
           {view && tab !== "waitlist" && rowCount > 0 && (
-            <table className="w-full min-w-[860px] border-collapse text-left text-[13px]">
+            <table className="w-full min-w-[1040px] border-collapse text-left text-[13px]">
               <thead>
                 <tr className="bg-[#eef3f1]">
                   <th scope="col" className={th}>Cod</th>
@@ -440,6 +455,8 @@ export default function AdminBookingsPage() {
                   <th scope="col" className={th}>Dată / interval</th>
                   {/* În „Anulate” statusul e mereu „Anulată”; arătăm în schimb detaliile anulării. */}
                   <th scope="col" className={th}>{tab === "cancelled" ? "Anulare" : "Status"}</th>
+                  <th scope="col" className={th}>Preț</th>
+                  <th scope="col" className={th}>Plată</th>
                   <th scope="col" className={`${th} text-right`}>Acțiune</th>
                 </tr>
               </thead>
@@ -478,8 +495,47 @@ export default function AdminBookingsPage() {
                         </span>
                       </td>
                     )}
+                    {/* Prețul fixat la creare și tariful (redus / întreg). */}
+                    <td className="px-3 py-3 whitespace-nowrap">
+                      {b.price !== null ? (
+                        <>
+                          <span className="block text-heading">{lei(b.price)}</span>
+                          {b.priceTier && <span className="text-xs text-muted">{PRICE_TIER_LABEL[b.priceTier]}</span>}
+                        </>
+                      ) : (
+                        <span className="text-muted">—</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">
+                      {b.payment ? (
+                        <>
+                          <span className={`rounded-md px-2 py-1 text-xs font-semibold ${PAYMENT_STATUS[b.payment.status].tone}`}>
+                            {PAYMENT_STATUS[b.payment.status].label}
+                          </span>
+                          {b.payment.refundedAmount ? (
+                            <span className="mt-1 block text-xs text-muted">rambursat {lei(b.payment.refundedAmount)}</span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="text-xs text-muted">{b.price === 0 ? "Gratuită" : "—"}</span>
+                      )}
+                    </td>
                     <td className="px-3 py-3 text-right whitespace-nowrap">
                       <span className="inline-flex gap-2">
+                        {/* Fereastra plății: detalii, rambursări, istoric și rambursare manuală. */}
+                        {b.payment && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotice(null);
+                              setPaymentId(b.payment!.id);
+                            }}
+                            aria-label={`Plata rezervării ${b.code}`}
+                            className="rounded-[7px] border border-[#dde5e2] bg-white px-3 py-1.5 text-xs font-semibold text-heading hover:bg-bg"
+                          >
+                            Plată
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDetailsId(b.id)}
@@ -525,7 +581,15 @@ export default function AdminBookingsPage() {
       )}
 
       {/* Ferestrele (detalii și anulare refolosite din orar; solicitarea de pe lista de așteptare). */}
-      <BookingDetailsDialog bookingId={detailsId} onClose={closeDetails} onUnauthorized={logout} />
+      <BookingDetailsDialog bookingId={detailsId} onClose={closeDetails} onUnauthorized={logout} onPaymentChanged={reloadList} />
+      {paymentId && (
+        <PaymentDetailsDialog
+          paymentId={paymentId}
+          onClose={() => setPaymentId(null)}
+          onUnauthorized={logout}
+          onRefunded={reloadList}
+        />
+      )}
       {cancelTarget && (
         <CancelBookingDialog
           booking={cancelTarget}
@@ -536,6 +600,7 @@ export default function AdminBookingsPage() {
             setNotice(
               `Rezervarea ${booking.code} (${booking.userName ?? "fără nume"}) a fost anulată, iar persoana a fost notificată cu motivul.` +
                 (outcome.quotaRestored ? " Cota lunară i-a fost restituită." : "") +
+                (outcome.refund ? ` Plata de ${lei(outcome.refund.amount)} a fost rambursată integral.` : "") +
                 (outcome.waitlistNotified > 0 ? " Locul a fost oferit primei persoane de pe lista de așteptare." : ""),
             );
             setReload((n) => n + 1);
