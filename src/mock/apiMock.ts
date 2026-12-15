@@ -321,12 +321,13 @@ const RULES = {
   },
 };
 
-export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | "DELETE", body?: unknown) {
+export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", body?: unknown) {
   const waitlistResult = mockWaitlistHandler(path, method, body);
   if (waitlistResult !== undefined) return waitlistResult;
   if (path.startsWith("/notifications")) return mockNotificationsHandler(path, method, body);
   if (path.startsWith("/bookings/quick-cancel/")) return mockQuickCancel(path, method);
   if (path === "/users/me/notification-preferences") return mockNotificationPreferences(method, body);
+  if (path.startsWith("/facility-reports")) return mockReportsHandler(path, method, body);
   const ratingResult = mockRatingsHandler(path, method, body);
   if (ratingResult !== undefined) return ratingResult;
 
@@ -1127,4 +1128,147 @@ function mockRatingsHandler(path: string, method: string, body?: unknown): unkno
     return { success: true, data: ratingJson(existing ?? mockReviews[mockReviews.length - 1]) };
   }
   return undefined;
+}
+
+
+// ---------- Sesizările utilizatorului (doar în modul mock) ----------
+// Ca în backend: descriere 10–1000 de caractere, rezervarea opțională (a ta, la aceeași
+// facilitate), fotografia JPEG / PNG / WebP de cel mult 2 MB, doar cât timp sesizarea e nouă.
+// Separat de sesizările din mock-ul de administrare (acolo apar ale altor utilizatori).
+
+type MockUserReport = {
+  id: string;
+  number: number;
+  facilityId: string;
+  bookingId: string | null;
+  description: string;
+  status: "new" | "in_progress" | "resolved";
+  photo: { bytes: Uint8Array<ArrayBuffer>; type: string } | null;
+  adminNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+};
+
+const userReports: MockUserReport[] = [
+  {
+    id: "rep-u1",
+    number: 41,
+    facilityId: facilityIds[1],
+    bookingId: null,
+    description: "Plasa porții din stânga este ruptă în colțul de jos.",
+    status: "resolved",
+    photo: null,
+    adminNote: "Mulțumim! Plasa a fost înlocuită joi dimineață.",
+    createdAt: daysAgo(6),
+    updatedAt: daysAgo(4),
+    resolvedAt: daysAgo(4),
+  },
+  {
+    id: "rep-u2",
+    number: 47,
+    facilityId: facilityIds[3],
+    bookingId: null,
+    description: "La dușurile de la vestiarul femei apa caldă se oprește după câteva minute.",
+    status: "in_progress",
+    photo: null,
+    adminNote: "Am anunțat echipa tehnică; revenim până vineri.",
+    createdAt: daysAgo(1),
+    updatedAt: daysAgo(1),
+    resolvedAt: null,
+  },
+];
+
+function userReportJson(r: MockUserReport) {
+  return {
+    id: r.id,
+    code: `SES-${r.number}`,
+    facilityId: r.facilityId,
+    facilityName: findFacility(r.facilityId).name,
+    bookingId: r.bookingId,
+    description: r.description,
+    status: r.status,
+    hasPhoto: r.photo !== null,
+    adminNote: r.adminNote,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    resolvedAt: r.resolvedAt,
+  };
+}
+
+/** Primii octeți ai fiecărui tip de imagine acceptat (ca verificarea din backend). */
+const PHOTO_SIGNATURES: Record<string, (b: Uint8Array) => boolean> = {
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/png": (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  "image/webp": (b) => String.fromCharCode(...b.slice(0, 4)) === "RIFF" && String.fromCharCode(...b.slice(8, 12)) === "WEBP",
+};
+
+function mockReportsHandler(path: string, method: string, body?: unknown): unknown {
+  const [route, queryString = ""] = path.split("?");
+  if (route === "/facility-reports" && method === "GET") {
+    const query = new URLSearchParams(queryString);
+    const status = query.get("status");
+    const page = Math.max(1, Number(query.get("page") ?? 1));
+    const pageSize = Math.min(100, Math.max(1, Number(query.get("pageSize") ?? 20)));
+    const items = userReports.filter((r) => !status || r.status === status).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return {
+      success: true,
+      data: {
+        page,
+        pageSize,
+        totalItems: items.length,
+        totalPages: Math.ceil(items.length / pageSize),
+        items: items.slice((page - 1) * pageSize, page * pageSize).map(userReportJson),
+      },
+    };
+  }
+  if (route === "/facility-reports" && method === "POST") {
+    const payload = (body ?? {}) as { facilityId?: string; bookingId?: string; description?: string };
+    const facility = findFacility(String(payload.facilityId ?? ""));
+    const description = String(payload.description ?? "").trim();
+    if (description.length < 10 || description.length > 1000) {
+      throw new ApiError("Descrierea are între 10 și 1000 de caractere.", 400, "VALIDATION_ERROR");
+    }
+    const recent = userReports.filter((r) => Date.parse(r.createdAt) > Date.now() - 86_400_000).length;
+    if (recent >= 10) throw new ApiError("Ai trimis deja 10 sesizări în ultimele 24 de ore.", 429, "REPORT_LIMIT_REACHED");
+    if (payload.bookingId && !mockBookings.some((b) => b.id === payload.bookingId && b.facility.id === facility.id)) {
+      throw new ApiError("Rezervarea nu este a ta sau nu e la această facilitate.", 422, "INVALID_BOOKING");
+    }
+    const now = new Date().toISOString();
+    const report: MockUserReport = {
+      id: `rep-${crypto.randomUUID().slice(0, 8)}`,
+      number: 100 + userReports.length,
+      facilityId: facility.id,
+      bookingId: payload.bookingId ?? null,
+      description,
+      status: "new",
+      photo: null,
+      adminNote: null,
+      createdAt: now,
+      updatedAt: now,
+      resolvedAt: null,
+    };
+    userReports.push(report);
+    return { success: true, data: userReportJson(report) };
+  }
+  const photoMatch = route.match(/^\/facility-reports\/([A-Za-z0-9_-]{1,64})\/photo$/);
+  const report = photoMatch ? userReports.find((r) => r.id === photoMatch[1]) : undefined;
+  if (photoMatch && !report) throw new ApiError("Sesizarea nu există.", 404, "NOT_FOUND");
+  if (report && method === "PUT") {
+    const { bytes, contentType } = (body ?? {}) as { bytes?: Uint8Array<ArrayBuffer>; contentType?: string };
+    if (!bytes || !contentType || !PHOTO_SIGNATURES[contentType]) {
+      throw new ApiError("Fotografia trebuie să fie JPEG, PNG sau WebP.", 415, "UNSUPPORTED_MEDIA_TYPE");
+    }
+    if (bytes.length > 2 * 1024 * 1024) throw new ApiError("Fotografia are cel mult 2 MB.", 413, "PHOTO_TOO_LARGE");
+    if (!PHOTO_SIGNATURES[contentType](bytes)) throw new ApiError("Fișierul nu este imaginea declarată.", 422, "INVALID_PHOTO");
+    if (report.status !== "new") throw new ApiError("Sesizarea nu mai poate fi modificată.", 409, "REPORT_NOT_EDITABLE");
+    report.photo = { bytes, type: contentType };
+    report.updatedAt = new Date().toISOString();
+    return { success: true, data: userReportJson(report) };
+  }
+  if (report && method === "GET") {
+    if (!report.photo) throw new ApiError("Sesizarea nu are fotografie.", 404, "NOT_FOUND");
+    return { content: report.photo.bytes, filename: `sesizare-${report.number}`, type: report.photo.type };
+  }
+  throw new ApiError("Resursa nu există.", 404, "NOT_FOUND");
 }

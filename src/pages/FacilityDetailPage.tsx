@@ -268,6 +268,16 @@ export default function FacilityDetailPage() {
             </div>
           )}
           <div className="rounded-xl border border-gray-200 bg-white p-4">
+            <h2 className="mb-2 font-semibold">Ai observat o problemă?</h2>
+            <p className="text-sm text-muted">Ceva stricat sau periculos la {facility.name}? Spune-i administratorului.</p>
+            <Link
+              to={`/sesizari?facilitate=${encodeURIComponent(facility.id)}`}
+              className="mt-3 inline-block text-sm font-semibold text-primary hover:underline"
+            >
+              Trimite o sesizare →
+            </Link>
+          </div>
+          <div className="rounded-xl border border-gray-200 bg-white p-4">
             <h2 className="mb-2 font-semibold">Disponibilitate actualizată</h2>
             <p className="text-sm text-muted">
               Intervalele de curs, evenimentele USV, mentenanța și orele închise nu pot fi selectate. O alegere din

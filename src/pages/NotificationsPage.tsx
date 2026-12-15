@@ -409,6 +409,15 @@ export default function NotificationsPage() {
                       {n.action.label}
                     </button>
                   )}
+                  {n.category === "report_update" && (
+                    <button
+                      type="button"
+                      onClick={() => follow(n, "/sesizari")}
+                      className="h-10 rounded-lg bg-primary px-4 text-[13px] font-semibold text-white hover:opacity-90"
+                    >
+                      Vezi sesizările
+                    </button>
+                  )}
                   {n.action?.type === "quick_cancel" && (
                     <button
                       type="button"

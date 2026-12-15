@@ -126,3 +126,13 @@ export function CreditCardIcon(props: IconProps) {
     </Icon>
   );
 }
+
+export function MegaphoneIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M3 11v2a1 1 0 0 0 1 1h3l5 4V6L7 10H4a1 1 0 0 0-1 1Z" />
+      <path d="M16 9a3.5 3.5 0 0 1 0 6" />
+      <path d="M19 6.5a7 7 0 0 1 0 11" />
+    </Icon>
+  );
+}

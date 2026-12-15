@@ -294,8 +294,13 @@ export async function apiDownload(path: string, options: RequestOptions = {}): P
 
   if (useMock) {
     await delay();
-    // Chitanța utilizatorului vine din mock-ul utilizatorilor; restul fișierelor, din administrare.
-    const file: unknown = path.startsWith("/payments/")
+    // Chitanța și fotografia sesizării unui utilizator vin din mock-ul utilizatorilor;
+    // restul fișierelor (și fotografiile văzute de administrator), din administrare.
+    const authMock = await import("../mock/authMock");
+    const userFile =
+      path.startsWith("/payments/") ||
+      (path.startsWith("/facility-reports/") && authMock.mockRoleForToken(token) !== "administrator");
+    const file: unknown = userFile
       ? (await import("../mock/apiMock")).mockApiHandler(path, "GET")
       : (await import("../mock/adminMock")).adminMockHandler(path, "GET", token, undefined);
     // Conținutul e text (exporturile CSV) sau octeți (ex. fotografia unei sesizări).
@@ -356,4 +361,25 @@ export async function apiUpload<T>(
   );
   if (!response.ok) throw await errorFromResponse(response);
   return unwrap<T>(await response.json());
+}
+
+/**
+ * Trimite un fișier binar ca atare (ex. fotografia unei sesizări, `PUT` cu `Content-Type:
+ * image/jpeg`) și întoarce răspunsul JSON. În modul mock, mock-ul utilizatorilor primește
+ * octeții și tipul fișierului.
+ */
+export async function apiPutFile<T>(path: string, file: Blob, contentType: string, options: RequestOptions = {}): Promise<T> {
+  if (isMockApi()) {
+    await delay();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const mockModule = await import("../mock/apiMock");
+    return stringifyIds(unwrap<T>(mockModule.mockApiHandler(path, "PUT", { bytes, contentType })));
+  }
+  const response = await authorizedFetch(
+    path,
+    { method: "PUT", body: file, signal: options.signal },
+    { "Content-Type": contentType },
+  );
+  if (!response.ok) throw await errorFromResponse(response);
+  return stringifyIds(unwrap<T>(await response.json()));
 }
