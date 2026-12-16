@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import AuthLayout from "../components/auth/AuthLayout";
 import Button from "../components/common/Button";
 import { homePath } from "../api/auth";
@@ -12,32 +12,61 @@ import {
   ShieldCheckIcon,
 } from "../components/auth/LoginIcons";
 
-// Pagina de login (KAN-23), după designul „Autentificare” din Figma.
 export default function LoginPage() {
-  const { user, loading, loginAsGuest } = useAuth();
+  const { user, loading, loginAsExternal, registerExternal } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [externalMode, setExternalMode] = useState<"login" | "register" | null>(null);
+  const [externalName, setExternalName] = useState("");
+  const [externalEmail, setExternalEmail] = useState("");
+  const [externalPassword, setExternalPassword] = useState("");
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [externalError, setExternalError] = useState<string | null>(null);
+  const [externalMessage, setExternalMessage] = useState<string | null>(null);
+  const [verificationToken, setVerificationToken] = useState<string | null>(null);
 
   const requested = (location.state as { from?: string } | null)?.from;
 
-  if (loading) {
-    return null;
-  }
+  if (loading) return null;
 
   if (user) {
-    // Pagina cerută înainte de autentificare sau pagina de pornire a rolului.
     return <Navigate to={requested ?? homePath(user)} replace />;
   }
 
-  const handleGuestLogin = async () => {
+  const handleExternalSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!externalMode || pending) return;
+
     setPending(true);
-    setError(null);
+    setExternalError(null);
+    setExternalMessage(null);
+    setVerificationToken(null);
     try {
-      await loginAsGuest();
-    } catch {
-      setError("Autentificarea nu a reușit. Încearcă din nou.");
+      if (externalMode === "register") {
+        const result = await registerExternal({
+          name: externalName,
+          email: externalEmail,
+          password: externalPassword,
+          acceptTerms: true,
+        });
+        setExternalMessage(
+          result.emailVerificationRequired
+            ? "Contul a fost creat. Deschide linkul trimis pe e-mail pentru a-l activa."
+            : "Contul a fost creat. Te poți autentifica.",
+        );
+        setVerificationToken(result.verificationToken ?? null);
+      } else {
+        await loginAsExternal(externalEmail, externalPassword);
+        navigate(requested ?? "/", { replace: true });
+      }
+    } catch (requestError: unknown) {
+      setExternalError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Autentificarea nu a reușit. Încearcă din nou.",
+      );
+    } finally {
       setPending(false);
     }
   };
@@ -66,7 +95,7 @@ export default function LoginPage() {
           </div>
         </div>
         <p className="mt-5 text-[13px] leading-relaxed text-muted">
-          Intră în cont sau creează unul cu adresa instituțională. Rolul tău este recunoscut automat.
+          Folosește contul instituțional. Rolul tău este recunoscut automat; nu trebuie să creezi un cont separat.
         </p>
         <Button
           className="mt-5 inline-flex items-center gap-3 px-[18px] font-semibold md:h-11!"
@@ -78,7 +107,7 @@ export default function LoginPage() {
         </Button>
         <p className="mt-5 flex items-center gap-2 text-[11px] text-primary">
           <CircleCheckIcon className="size-4 shrink-0" />
-          Ai 4 programări cu reducere în fiecare lună.
+          Acces prioritar pentru comunitatea USV, cu identitate validată de instituție.
         </p>
       </div>
 
@@ -96,20 +125,107 @@ export default function LoginPage() {
         Accesul publicului extern are prioritate redusă și este limitat la intervalele eligibile rămase după
         activitățile și rezervările comunității USV.
       </p>
-      <Button
-        variant="outline"
-        className="mt-5 inline-flex w-fit items-center gap-3 border-black/10! px-[18px] font-semibold text-heading! md:h-11!"
-        disabled={pending}
-        onClick={handleGuestLogin}
-      >
-        {pending ? "Se conectează…" : "Continuă ca public extern"}
-        <ArrowUpRightIcon className="size-4" />
-      </Button>
 
-      {error && (
-        <p role="alert" className="mt-5 text-sm text-red-600">
-          {error}
-        </p>
+      {externalMode === null ? (
+        <Button
+          variant="outline"
+          className="mt-5 inline-flex w-fit items-center gap-3 border-black/10! px-[18px] font-semibold text-heading! md:h-11!"
+          disabled={pending}
+          onClick={() => setExternalMode("login")}
+        >
+          Intră sau creează un cont extern
+          <ArrowUpRightIcon className="size-4" />
+        </Button>
+      ) : (
+        <form className="mt-5 max-w-md rounded-xl border border-black/10 bg-white p-5" onSubmit={handleExternalSubmit}>
+          <h3 className="font-semibold text-heading">
+            {externalMode === "register" ? "Creează un cont extern" : "Autentificare externă"}
+          </h3>
+          {externalMode === "register" && (
+            <label className="mt-4 block text-xs font-medium text-heading">
+              Nume complet
+              <input
+                autoComplete="name"
+                className="mt-1 w-full rounded border border-black/20 px-3 py-2 text-sm"
+                minLength={2}
+                maxLength={100}
+                required
+                value={externalName}
+                onChange={(event) => setExternalName(event.target.value)}
+              />
+            </label>
+          )}
+          <label className="mt-4 block text-xs font-medium text-heading">
+            E-mail
+            <input
+              autoComplete="email"
+              className="mt-1 w-full rounded border border-black/20 px-3 py-2 text-sm"
+              type="email"
+              maxLength={100}
+              required
+              value={externalEmail}
+              onChange={(event) => setExternalEmail(event.target.value)}
+            />
+          </label>
+          <label className="mt-4 block text-xs font-medium text-heading">
+            Parolă
+            <input
+              autoComplete={externalMode === "register" ? "new-password" : "current-password"}
+              className="mt-1 w-full rounded border border-black/20 px-3 py-2 text-sm"
+              type="password"
+              minLength={externalMode === "register" ? 10 : 1}
+              maxLength={128}
+              required
+              value={externalPassword}
+              onChange={(event) => setExternalPassword(event.target.value)}
+            />
+          </label>
+          {externalMode === "register" && (
+            <label className="mt-4 flex items-start gap-2 text-xs text-muted">
+              <input
+                className="mt-0.5"
+                type="checkbox"
+                checked={acceptTerms}
+                onChange={(event) => setAcceptTerms(event.target.checked)}
+                required
+              />
+              Accept regulamentul facilităților și politica de confidențialitate.
+            </label>
+          )}
+          {externalError && <p role="alert" className="mt-4 text-sm text-red-700">{externalError}</p>}
+          {externalMessage && <p role="status" className="mt-4 text-sm text-green-800">{externalMessage}</p>}
+          {verificationToken && (
+            <Link
+              to={`/verifica-email?token=${encodeURIComponent(verificationToken)}`}
+              className="mt-3 inline-block text-sm text-primary underline"
+            >
+              Deschide verificarea demonstrativă
+            </Link>
+          )}
+          <Button
+            type="submit"
+            className="mt-5 w-full"
+            disabled={pending || (externalMode === "register" && !acceptTerms)}
+          >
+            {pending ? "Se procesează…" : externalMode === "register" ? "Creează cont" : "Autentifică-te"}
+          </Button>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              className="text-primary underline"
+              onClick={() => {
+                setExternalMode(externalMode === "register" ? "login" : "register");
+                setExternalError(null);
+                setExternalMessage(null);
+              }}
+            >
+              {externalMode === "register" ? "Ai deja un cont? Intră" : "Nu ai cont? Creează unul"}
+            </button>
+            <button type="button" className="text-muted underline" onClick={() => setExternalMode(null)}>
+              Înapoi
+            </button>
+          </div>
+        </form>
       )}
 
       <p className="mt-9 text-[10px] leading-relaxed text-muted">

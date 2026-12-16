@@ -16,6 +16,7 @@ import QuickCancelPage from "./pages/QuickCancelPage";
 import ReportsPage from "./pages/ReportsPage";
 import ProfilePage from "./pages/ProfilePage";
 import HelpPage from "./pages/HelpPage";
+import VerifyEmailPage from "./pages/VerifyEmailPage";
 
 // Zona de administrare se descarcă abia după ce serverul confirmă rolul de administrator.
 const AdminApp = lazy(() => import("./admin/AdminApp"));
@@ -25,6 +26,7 @@ export default function App() {
     <AuthProvider>
       <Routes>
         <Route path="login" element={<LoginPage />} />
+        <Route path="verifica-email" element={<VerifyEmailPage />} />
         <Route path="login/usv" element={<UsvAccountPage />} />
         <Route
           path="admin/*"
@@ -60,4 +62,4 @@ export default function App() {
       </Routes>
     </AuthProvider>
   );
-}
+}

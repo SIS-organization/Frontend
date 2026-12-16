@@ -81,6 +81,8 @@ export type SlotCell = {
   endTime: string;
   status: SlotStatus;
   label?: string | null;
+  capacity?: number;
+  freeSpots?: number;
   bookable?: boolean;
   bookedByMe?: boolean;
   waitlistAvailable?: boolean;

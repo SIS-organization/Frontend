@@ -20,9 +20,16 @@ export class ApiError extends Error {
   }
 }
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:4000";
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
 export const AUTH_TOKEN_KEY = "authToken";
+
+function apiUrl(path: string): string {
+  const baseUrl = API_BASE_URL.replace(/\/+$/, "");
+  const unversionedPath = path.startsWith("/v1/") ? path.slice(3) : path;
+  const versionedPath = baseUrl.endsWith("/v1") ? unversionedPath : `/v1${unversionedPath}`;
+  return `${baseUrl}${versionedPath}`;
+}
 
 /**
  * Ora ultimei activități în zona de administrare (milisecunde, doar un număr).
@@ -140,7 +147,7 @@ async function refreshSession(usedToken: string | null): Promise<boolean> {
       const refreshToken = getRefreshToken();
       if (!refreshToken) return false;
       try {
-        const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        const response = await fetch(apiUrl("/auth/refresh"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ refreshToken }),
@@ -173,7 +180,7 @@ async function refreshSession(usedToken: string | null): Promise<boolean> {
  */
 async function authorizedFetch(path: string, init: RequestInit, headers: Record<string, string>): Promise<Response> {
   const send = (token: string | null) =>
-    fetch(`${API_BASE_URL}${path}`, {
+    fetch(apiUrl(path), {
       ...init,
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
     });
@@ -193,7 +200,7 @@ export async function endServerSession(): Promise<void> {
   const token = getAuthToken();
   if (isMockApi() || !token) return;
   try {
-    await fetch(`${API_BASE_URL}/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+    await fetch(apiUrl("/auth/logout"), { method: "POST", headers: { Authorization: `Bearer ${token}` } });
   } catch {
     // Rețea indisponibilă: token-urile se șterg oricum din browser.
   }

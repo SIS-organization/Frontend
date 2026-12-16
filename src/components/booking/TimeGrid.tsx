@@ -124,7 +124,20 @@ export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, 
                   ? "unavailable"
                   : slot.status;
               const statusLabel = cellLabel?.(slot) ?? (slot.bookedByMe ? "Rezervarea ta" : labels[key]);
-              const ariaLabel = `${dateLabel(day.date)}, ${range}, ${statusLabel}${slot.label ? `, ${slot.label}` : ""}`;
+              const isPoolSlot = (slot.capacity ?? 1) > 1;
+              const capacity = slot.capacity ?? 1;
+              const freeSpots = slot.freeSpots ?? (bookable(slot) ? capacity : 0);
+              const availabilityLabel =
+                isPoolSlot && slot.status === "free" ? `${freeSpots}/${capacity} benzi` : statusLabel;
+              const cellStyle =
+                isPoolSlot && key === "free"
+                  ? freeSpots === capacity
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                    : "border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                  : styles[key];
+              const ariaLabel = `${dateLabel(day.date)}, ${range}, ${statusLabel}${
+                isPoolSlot ? `, ${freeSpots} din ${capacity} benzi libere` : ""
+              }${slot.label ? `, ${slot.label}` : ""}`;
               // Un interval ocupat sau blocat care se poate apăsa (administrator) primește
               // cursorul de click; unul care nu se poate apăsa, cursorul „interzis”.
               const cursor = !selectable && !isSelected ? "cursor-not-allowed" : key === "free" || isSelected ? "" : "cursor-pointer hover:brightness-95";
@@ -139,9 +152,9 @@ export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, 
                   title={slot.waitlistAvailable ? "Lista de așteptare este disponibilă" : slot.label ?? undefined}
                   onClick={() => onSelect(day.date, slot)}
                   style={placement}
-                  className={`min-h-10 rounded border px-1 text-[10px] leading-tight break-words ${styles[key]} ${cursor}`}
+                  className={`min-h-10 rounded border px-1 text-[10px] leading-tight break-words ${cellStyle} ${cursor}`}
                 >
-                  {statusLabel}
+                  {availabilityLabel}
                 </button>
               );
             })}
@@ -153,12 +166,22 @@ export default function TimeGrid({ days, timezone, selectedStartTime, onSelect, 
 }
 
 /** Legenda calendarului (aceeași pentru utilizatori și administrator). */
-export function TimeGridLegend() {
+export function TimeGridLegend({ isSwimmingPool = false }: { isSwimmingPool?: boolean }) {
   return (
     <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-gray-100 pt-4 text-xs text-muted">
-      <span><i className="mr-1 inline-block h-3 w-3 rounded border border-gray-300 bg-white" />Liber</span>
+      {isSwimmingPool ? (
+        <>
+          <span><i className="mr-1 inline-block h-3 w-3 rounded border border-emerald-200 bg-emerald-50" />Toate benzile libere</span>
+          <span><i className="mr-1 inline-block h-3 w-3 rounded border border-amber-200 bg-amber-50" />Unele benzi ocupate</span>
+        </>
+      ) : (
+        <span><i className="mr-1 inline-block h-3 w-3 rounded border border-gray-300 bg-white" />Liber</span>
+      )}
       <span><i className="mr-1 inline-block h-3 w-3 rounded bg-primary" />Selectat</span>
-      <span><i className="mr-1 inline-block h-3 w-3 rounded bg-gray-200" />Ocupat</span>
+      <span>
+        <i className="mr-1 inline-block h-3 w-3 rounded bg-gray-200" />
+        {isSwimmingPool ? "Toate benzile ocupate" : "Ocupat"}
+      </span>
       <span><i className="mr-1 inline-block h-3 w-3 rounded bg-blue-100" />Activitate USV</span>
       <span><i className="mr-1 inline-block h-3 w-3 rounded bg-amber-100" />Mentenanță</span>
     </div>

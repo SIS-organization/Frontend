@@ -7,6 +7,7 @@ import { getFacilities, type AmenityCode, type Facility, type SportCode } from "
 import { getAmenities, getSports } from "../api/catalog";
 import { useBookings } from "../context/useBookings";
 import { formatDate, hourLabel, toISO } from "../utils/dates";
+import { facilityImageUrl } from "../utils/facilityImages";
 
 // Filtrele vin de la server (GET /sports, GET /amenities). Listele de mai jos sunt doar
 // rezerva folosită până răspunde serverul sau dacă cererea eșuează, ca filtrele să nu dispară.
@@ -217,8 +218,8 @@ export default function FacilitiesPage() {
             )}
             {facilities.map((facility) => (
               <article key={facility.id} className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                {facility.imageUrl ? (
-                  <img src={facility.imageUrl} alt="" className="h-36 w-full object-cover" />
+                {facilityImageUrl(facility) ? (
+                  <img src={facilityImageUrl(facility) ?? undefined} alt="" className="h-36 w-full object-cover" />
                 ) : (
                   <div className="flex h-36 items-end bg-gradient-to-br from-primary to-heading p-4 text-white">
                     <span className="text-sm font-medium">

@@ -10,12 +10,23 @@ export type AuthSession = {
 
 export type LoginResponse = {
   token: string;
-  /** Token-ul de reînnoire a sesiunii (backend-ul real; mock-ul nu îl are). */
   refreshToken?: string;
   user: AuthSession;
 };
 
-// Rolurile din contract (Swagger: `Role`) și cele folosite de mock-ul local.
+export type ExternalRegisterInput = {
+  name: string;
+  email: string;
+  password: string;
+  acceptTerms: true;
+};
+
+export type ExternalRegisterResponse = {
+  userId: number | string;
+  emailVerificationRequired: boolean;
+  verificationToken?: string;
+};
+
 const ROLE_MAP: Record<string, AuthRole> = {
   student: "student",
   professor: "professor",
@@ -25,13 +36,6 @@ const ROLE_MAP: Record<string, AuthRole> = {
   guest: "guest",
 };
 
-/**
- * Transformă răspunsul serverului într-o sesiune validă.
- *
- * Acceptă atât forma din contract (`User`: `id`, `name`, `role: "administrator"`),
- * cât și forma mock-ului (`userId`, `role: "admin"`). Orice rol necunoscut sau
- * răspuns incomplet este respins: în caz de dubiu, utilizatorul NU primește drepturi.
- */
 export function toAuthSession(raw: unknown): AuthSession {
   if (!raw || typeof raw !== "object") {
     throw new Error("Răspuns invalid pentru utilizatorul curent.");
@@ -57,12 +61,18 @@ export function homePath(session: AuthSession): string {
   return session.role === "admin" ? "/admin" : "/";
 }
 
-function toLoginResponse(raw: LoginResponse): LoginResponse {
-  if (!raw || typeof raw.token !== "string" || raw.token === "") {
+function toLoginResponse(raw: unknown): LoginResponse {
+  if (!raw || typeof raw !== "object") {
     throw new Error("Răspuns invalid la autentificare.");
   }
-  const refreshToken = typeof raw.refreshToken === "string" && raw.refreshToken !== "" ? raw.refreshToken : undefined;
-  return { token: raw.token, refreshToken, user: toAuthSession(raw.user) };
+  const data = raw as Record<string, unknown>;
+  const token = data.token ?? data.accessToken;
+  if (typeof token !== "string" || token === "") {
+    throw new Error("Răspuns invalid la autentificare.");
+  }
+  const refreshToken =
+    typeof data.refreshToken === "string" && data.refreshToken !== "" ? data.refreshToken : undefined;
+  return { token, refreshToken, user: toAuthSession(data.user) };
 }
 
 export async function getCurrentUser(options: { signal?: AbortSignal } = {}): Promise<AuthSession> {
@@ -72,16 +82,26 @@ export async function getCurrentUser(options: { signal?: AbortSignal } = {}): Pr
 export type UsvCredentials = { email: string; password: string };
 export type UsvRegistration = UsvCredentials & { firstName: string; lastName: string };
 
-// Contul USV cu e-mail și parolă. Căile sunt provizorii: backend-ul are deocamdată doar SSO.
 export async function loginWithUsv(credentials: UsvCredentials): Promise<LoginResponse> {
-  return toLoginResponse(await apiRequest<LoginResponse>("/auth/login", "POST", credentials));
+  return toLoginResponse(await apiRequest<unknown>("/auth/login", "POST", credentials));
 }
 
 export async function registerWithUsv(registration: UsvRegistration): Promise<LoginResponse> {
-  return toLoginResponse(await apiRequest<LoginResponse>("/auth/register", "POST", registration));
+  return toLoginResponse(await apiRequest<unknown>("/auth/register", "POST", registration));
 }
 
-// „Continuă ca public extern”. Calea e provizorie până la contractul final cu backend-ul.
-export async function loginAsGuest(): Promise<LoginResponse> {
-  return toLoginResponse(await apiRequest<LoginResponse>("/auth/guest", "POST"));
+export async function loginAsExternal(email: string, password: string): Promise<LoginResponse> {
+  return toLoginResponse(
+    await apiRequest<unknown>("/auth/external/login", "POST", { email, password }),
+  );
+}
+
+export async function registerExternal(
+  payload: ExternalRegisterInput,
+): Promise<ExternalRegisterResponse> {
+  return apiRequest<ExternalRegisterResponse>("/auth/external/register", "POST", payload);
+}
+
+export async function verifyExternalEmail(token: string): Promise<void> {
+  return apiRequest<void>("/auth/external/verify-email", "POST", { token });
 }

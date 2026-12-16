@@ -1,12 +1,19 @@
 import { createContext, useContext } from "react";
-import type { AuthSession, UsvCredentials, UsvRegistration } from "../api/auth";
+import type {
+  AuthSession,
+  ExternalRegisterInput,
+  ExternalRegisterResponse,
+  UsvCredentials,
+  UsvRegistration,
+} from "../api/auth";
 
 export type AuthContextValue = {
   user: AuthSession | null;
   loading: boolean;
   loginWithUsv: (credentials: UsvCredentials) => Promise<void>;
   registerWithUsv: (registration: UsvRegistration) => Promise<void>;
-  loginAsGuest: () => Promise<void>;
+  loginAsExternal: (email: string, password: string) => Promise<void>;
+  registerExternal: (payload: ExternalRegisterInput) => Promise<ExternalRegisterResponse>;
   logout: () => void;
   /** Numele afișat se schimbă după salvarea profilului (fără o nouă autentificare). */
   updateUserName: (name: string) => void;

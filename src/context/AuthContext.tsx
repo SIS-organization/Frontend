@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as authApi from "../api/auth";
-import type { AuthSession, LoginResponse, UsvCredentials, UsvRegistration } from "../api/auth";
+import type {
+  AuthSession,
+  ExternalRegisterInput,
+  LoginResponse,
+  UsvCredentials,
+  UsvRegistration,
+} from "../api/auth";
 import {
   ADMIN_ACTIVITY_KEY,
   AUTH_EXPIRED_EVENT,
@@ -61,7 +67,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (registration: UsvRegistration) => startSession(await authApi.registerWithUsv(registration)),
     [startSession],
   );
-  const loginAsGuest = useCallback(async () => startSession(await authApi.loginAsGuest()), [startSession]);
+  const loginAsExternal = useCallback(
+    async (email: string, password: string) =>
+      startSession(await authApi.loginAsExternal(email, password)),
+    [startSession],
+  );
+  const registerExternal = useCallback(
+    (payload: ExternalRegisterInput) => authApi.registerExternal(payload),
+    [],
+  );
 
   // Deconectarea: sesiunea se încheie și în backend (token-urile copiate nu mai
   // funcționează), apoi token-urile se șterg din browser. Cererea către server nu
@@ -79,8 +93,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, loginWithUsv, registerWithUsv, loginAsGuest, logout, updateUserName }),
-    [user, loading, loginWithUsv, registerWithUsv, loginAsGuest, logout, updateUserName],
+    () => ({
+      user,
+      loading,
+      loginWithUsv,
+      registerWithUsv,
+      loginAsExternal,
+      registerExternal,
+      logout,
+      updateUserName,
+    }),
+    [user, loading, loginWithUsv, registerWithUsv, loginAsExternal, registerExternal, logout, updateUserName],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -10,6 +10,7 @@ import NextFreeSlots from "../components/booking/NextFreeSlots";
 import { useBookings } from "../context/useBookings";
 import { getFacility, getFacilityAvailability, type DayAvailability, type Facility, type SlotCell } from "../api/facilities";
 import { formatDate, toISO, weekDays } from "../utils/dates";
+import { facilityImageUrl } from "../utils/facilityImages";
 
 type SelectedSlot = { facilityId: string; date: string; slot: SlotCell } | null;
 
@@ -119,6 +120,7 @@ export default function FacilityDetailPage() {
   }
 
   const timezone = facility.timezone ?? "Europe/Bucharest";
+  const imageUrl = facilityImageUrl(facility);
   // Intervalele pe care sunt deja pe lista de așteptare apar în calendar ca „Pe listă”.
   const myWaitlistLabel = (slot: SlotCell) => {
     const entry = waitlist.find(
@@ -127,6 +129,9 @@ export default function FacilityDetailPage() {
     if (!entry) return null;
     return entry.status === "offered" ? "Ofertă pentru tine" : `Pe listă · #${entry.position ?? "–"}`;
   };
+  const isSwimmingPool = facility.amenities.some(
+    (amenity) => amenity.code === "swim_lanes",
+  ) || facility.sports.some((sport) => sport.code === "swimming");
   const closeBookingModal = () => {
     if (bookingBusy) return;
     setBookingModalOpen(false);
@@ -145,9 +150,9 @@ export default function FacilityDetailPage() {
   return (
     <>
       <Link to="/" className="text-sm font-medium text-primary underline">Înapoi la facilități</Link>
-      {facility.imageUrl && (
+      {imageUrl && (
         <img
-          src={facility.imageUrl}
+          src={imageUrl}
           alt={facility.name}
           className="mb-5 mt-3 h-56 w-full rounded-xl object-cover md:h-80"
         />
@@ -156,7 +161,9 @@ export default function FacilityDetailPage() {
         <p className="text-sm font-medium text-primary">{facility.sports.map((sport) => sport.label).join(" · ")}</p>
         <h1 className="mt-1 text-2xl font-bold">{facility.name}</h1>
         <p className="mt-2 text-muted">
-          {facility.description ?? facility.campus ?? "Alege un interval de 60 de minute din programul facilității."}
+          {isSwimmingPool
+            ? "Rezervarea include o singură bandă de înot; banda fizică se alege la sosire."
+            : facility.description ?? facility.campus ?? "Alege un interval de 60 de minute din programul facilității."}
         </p>
         <div className="mt-3 flex flex-wrap gap-2 text-sm text-muted">
           {facility.slotDurationMinutes && <span>Durată: {facility.slotDurationMinutes} minute</span>}
@@ -219,11 +226,17 @@ export default function FacilityDetailPage() {
               />
             )}
 
-            <TimeGridLegend />
+            <TimeGridLegend isSwimmingPool={isSwimmingPool} />
             <p className="mt-3 text-xs text-muted">
               Selecția nu rezervă intervalul. Disponibilitatea se reverifică la confirmarea rezervării. Pe un interval
               ocupat te poți înscrie pe lista de așteptare.
             </p>
+            {isSwimmingPool && (
+              <p className="mt-2 text-xs text-muted">
+                Fiecare rezervare ocupă o singură bandă; banda fizică se alege la sosire. Calendarul arată benzile
+                rămase libere pentru fiecare interval.
+              </p>
+            )}
           </section>
 
           {/* Evaluările altor utilizatori (media și comentariile), sub calendar. */}
@@ -246,11 +259,16 @@ export default function FacilityDetailPage() {
               <h2 className="mb-2 font-semibold">Intervalul selectat</h2>
               {currentSelection ? (
                 <>
-                  <p className="text-sm">{facility.name}</p>
+                  <p className="text-sm">{isSwimmingPool ? "O bandă de înot" : facility.name}</p>
                   <p className="mt-1 text-sm text-muted">
                     {formatDate(currentSelection.date)}, {timeLabel(currentSelection.slot.startTime, timezone)}–
                     {timeLabel(currentSelection.slot.endTime, timezone)}
                   </p>
+                  {isSwimmingPool && currentSelection.slot.capacity !== undefined && (
+                    <p className="mt-2 text-xs text-muted">
+                      {currentSelection.slot.freeSpots ?? 0} din {currentSelection.slot.capacity} benzi libere.
+                    </p>
+                  )}
                   {currentSelection.slot.label && <p className="mt-2 text-sm text-muted">{currentSelection.slot.label}</p>}
                   <Button
                     className="mt-4 w-full"
@@ -260,7 +278,7 @@ export default function FacilityDetailPage() {
                       setBookingModalOpen(true);
                     }}
                   >
-                    Rezervă acest interval
+                    {isSwimmingPool ? "Rezervă o bandă" : "Rezervă acest interval"}
                   </Button>
                 </>
               ) : (
@@ -302,6 +320,9 @@ export default function FacilityDetailPage() {
           <div className="rounded-xl border border-gray-200 bg-white p-4">
             <h2 className="mb-2 font-semibold">Disponibilitate actualizată</h2>
             <p className="text-sm text-muted">
+              {isSwimmingPool
+                ? `Fiecare rezervare ocupă o singură bandă; pot exista cel mult ${facility.capacity ?? 4} rezervări simultane. `
+                : ""}
               Intervalele de curs, evenimentele USV, mentenanța și orele închise nu pot fi selectate. O alegere din
               calendar nu blochează intervalul și poate deveni indisponibilă până la confirmare.
             </p>
@@ -312,7 +333,13 @@ export default function FacilityDetailPage() {
       <Modal
         open={bookingModalOpen && bookingSlot !== null}
         onClose={closeBookingModal}
-        title={bookingDone ? "Rezervare confirmată" : "Confirmă rezervarea"}
+        title={
+          bookingDone
+            ? "Rezervare confirmată"
+            : isSwimmingPool
+              ? "Confirmă rezervarea unei benzi"
+              : "Confirmă rezervarea"
+        }
       >
         {bookingSlot && (
           <BookingCheckout

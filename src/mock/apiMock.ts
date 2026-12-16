@@ -114,6 +114,7 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
   }).formatToParts(new Date());
   const currentHour = Number(nowParts.find((part) => part.type === "hour")?.value ?? 0);
   const currentMinute = Number(nowParts.find((part) => part.type === "minute")?.value ?? 0);
+  const capacity = facility.capacity;
 
   // Intervalele urmează programul facilității (modificabil din „Administrare · Facilități”).
   const opening = hourOf(facility.openingTime);
@@ -124,26 +125,24 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
     const value = (patternNumber(facility) * 11 + Number(date.slice(-2)) * 13 + hour * 5) % 11;
     const startTime = dateTimeInBucharest(date, hour);
     const endTime = dateTimeInBucharest(date, hour + 1);
-    // O facilitate dezactivată nu mai are intervale de rezervat (ca în backend: „Închis”).
+    const bookingsForSlot = mockBookings.filter(
+      (booking) =>
+        booking.facility.id === facilityId &&
+        booking.status !== "cancelled" &&
+        booking.startTime === startTime &&
+        booking.endTime === endTime,
+    );
     const status: SlotStatus = isPast
       ? "past"
       : !facility.active
         ? "closed"
-      : mockBookings.some(
-          (booking) =>
-            booking.facility.id === facilityId &&
-            booking.status !== "cancelled" &&
-            booking.startTime === startTime &&
-            booking.endTime === endTime,
-        )
-        ? "booked"
       : value === 0
         ? "maintenance"
         : value === 1
           ? "university_course"
           : value === 2
             ? "university_event"
-            : value === 3 || value === 4
+            : bookingsForSlot.length >= capacity || value === 3 || value === 4
               ? "booked"
               : "free";
     const labels: Partial<Record<SlotStatus, string>> = {
@@ -161,6 +160,8 @@ function slotsForDate(facilityId: string, date: string): SlotCell[] {
       status,
       label: labels[status] ?? null,
       bookable: status === "free",
+      capacity,
+      freeSpots: status === "free" ? capacity - bookingsForSlot.length : 0,
       bookedByMe: false,
       waitlistAvailable: status === "booked",
       waitlistCount: status === "booked" ? (value % 3) + 1 : 0,
