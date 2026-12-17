@@ -1,5 +1,6 @@
 import type { AuthSession, LoginResponse, UsvCredentials, UsvRegistration } from "../api/auth";
 import { ApiError } from "../api/client";
+import { randomId } from "../utils/randomId";
 
 // Conturi USV cu e-mail și parolă, doar pentru modul mock. Conturile create se țin în
 // localStorage ca să meargă și după reîncărcare; parola nu se salvează, ci doar hash-ul ei.
@@ -23,7 +24,26 @@ function readAccounts(): Account[] {
   }
 }
 
+// Fără HTTPS (ex. de pe telefon, pe adresa din rețea) browserul nu oferă `crypto.subtle`.
+// Atunci folosim un hash simplu, doar ca să nu ținem parola în clar în conturile de test.
+// Contează doar pentru modul mock: cu backend-ul real, parola o verifică serverul.
+function simpleHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let round = 0; round < 1000; round += 1) {
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ code, 2654435761);
+      h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  }
+  return `simple:${(h2 >>> 0).toString(16).padStart(8, "0")}${(h1 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
 async function hashPassword(password: string, salt: string): Promise<string> {
+  if (!crypto.subtle) return simpleHash(`${salt}:${password}`);
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
@@ -67,7 +87,7 @@ export async function registerAccount(registration: UsvRegistration): Promise<Lo
   if (email === DEMO.email || accounts.some((item) => item.email === email)) {
     throw new ApiError("Există deja un cont cu acest e-mail. Intră în cont.", 409, "EMAIL_ALREADY_USED");
   }
-  const salt = crypto.randomUUID();
+  const salt = randomId();
   const account: Account = {
     email,
     name: `${registration.firstName.trim()} ${registration.lastName.trim()}`,

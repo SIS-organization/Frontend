@@ -1,5 +1,6 @@
 import { apiRequest } from "./client";
 import type { CancellationSource, Money, PaymentSummary, PriceTier } from "./payments";
+import { randomId } from "../utils/randomId";
 
 export type UserQuota = {
   month: string;
@@ -101,7 +102,7 @@ export async function getUserQuota(month?: string): Promise<UserQuota> {
 
 export async function createBooking(payload: BookingInput): Promise<BookingResponse> {
   return apiRequest<BookingResponse>("/bookings", "POST", payload, {
-    "Idempotency-Key": crypto.randomUUID(),
+    "Idempotency-Key": randomId(),
   });
 }
 

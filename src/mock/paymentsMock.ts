@@ -3,6 +3,7 @@ import type { BookingResponse } from "../api/bookings";
 import type { Money, Payment, PriceQuote } from "../api/payments";
 import { mockRoleForToken } from "./authMock";
 import { storedFacility } from "./facilityStore";
+import { randomId } from "../utils/randomId";
 
 // Plățile în modul mock, după regulile din backend (branch-ul lui Iustin):
 //  - prețurile (lei / interval de 60 de minute) sunt ale fiecărei facilități din facilityStore.ts;
@@ -99,7 +100,7 @@ export function priceNewBooking(booking: BookingResponse, quote: PriceQuote, exp
     return;
   }
 
-  const id = crypto.randomUUID();
+  const id = randomId();
   const expiresAt = new Date(Date.now() + PAYMENT_TIMEOUT_MINUTES * 60_000).toISOString();
   payments.set(id, {
     id,
@@ -218,7 +219,7 @@ export function refundForCancellation(booking: BookingResponse) {
     payment.refundedAmount = payment.amount;
     payment.refunds = [
       ...(payment.refunds ?? []),
-      { id: crypto.randomUUID(), amount: payment.amount, initiatedBy: "user", reason: null, status: "succeeded", createdAt: now, completedAt: now },
+      { id: randomId(), amount: payment.amount, initiatedBy: "user", reason: null, status: "succeeded", createdAt: now, completedAt: now },
     ];
   }
   booking.payment = {

@@ -7,6 +7,7 @@ import { TEST_CARD_NUMBER, tokenizeCard } from "../../api/cardProcessor";
 import { confirmPayment, formatLei, getPriceQuote, type Payment, type PriceQuote } from "../../api/payments";
 import { cardBrand, formatCardNumber, formatExpiry, digitsOnly, validateCard, type CardErrors, type CardField, type CardInput } from "../../utils/card";
 import { formatDate } from "../../utils/dates";
+import { randomId } from "../../utils/randomId";
 
 type Props = {
   facility: { id: string; name: string };
@@ -134,7 +135,7 @@ export default function BookingCheckout({
         return;
       }
       // Cu un procesator real, aici SDK-ul lui ar crea tokenul; serverul primește doar tokenul.
-      const payment = await confirmPayment(current.payment.id, tokenizeCard(card.number), crypto.randomUUID());
+      const payment = await confirmPayment(current.payment.id, tokenizeCard(card.number), randomId());
       finish({ ...current, status: "confirmed", payment: { ...current.payment, status: payment.status, paidAt: payment.paidAt } }, payment);
     } catch (error: unknown) {
       const code = error instanceof ApiError ? error.code : undefined;

@@ -21,6 +21,7 @@ import {
   storedFacility,
   type StoredFacility,
 } from "./facilityStore";
+import { randomId } from "../utils/randomId";
 
 // Id-urile facilităților inițiale sunt definite în facilityStore.ts (sursa comună a mock-urilor);
 // le exportăm și de aici, pentru codul care le importa deja din acest fișier.
@@ -422,7 +423,7 @@ export function mockApiHandler(path: string, method: "GET" | "POST" | "PATCH" | 
 
     const code = `USV-${Math.floor(1000 + Math.random() * 9000)}`;
     const booking: BookingResponse = {
-      id: crypto.randomUUID(),
+      id: randomId(),
       code,
       facility: {
         id: payload.facilityId,
@@ -690,7 +691,7 @@ function joinMockWaitlist(body: unknown): MockWaitlistEntry {
     throw new ApiError("Rezervarea de mutat nu mai este activă.", 409, "INVALID_BOOKING_STATE");
   }
   const entry: MockWaitlistEntry = {
-    id: `wait-${crypto.randomUUID().slice(0, 8)}`,
+    id: `wait-${randomId().slice(0, 8)}`,
     facility: { id: facility.id, name: facility.name },
     startTime: slot.startTime,
     endTime: slot.endTime,
@@ -722,7 +723,7 @@ function acceptMockOffer(id: string): BookingResponse {
   const facility = findFacility(entry.facility.id);
   const old = entry.replaceBookingId ? mockBookings.find((b) => b.id === entry.replaceBookingId) : undefined;
   const booking: BookingResponse = {
-    id: crypto.randomUUID(),
+    id: randomId(),
     code: `USV-${Math.floor(1000 + Math.random() * 9000)}`,
     facility: { id: facility.id, name: facility.name, campus: facility.campus },
     startTime: entry.startTime,
@@ -1262,7 +1263,7 @@ function mockReportsHandler(path: string, method: string, body?: unknown): unkno
     }
     const now = new Date().toISOString();
     const report: MockUserReport = {
-      id: `rep-${crypto.randomUUID().slice(0, 8)}`,
+      id: `rep-${randomId().slice(0, 8)}`,
       number: 100 + userReports.length,
       facilityId: facility.id,
       bookingId: payload.bookingId ?? null,
