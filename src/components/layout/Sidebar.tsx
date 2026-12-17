@@ -6,6 +6,7 @@ import { useAuth } from "../../context/useAuth";
 import { useBookings } from "../../context/useBookings";
 import { useUnreadNotifications } from "../../hooks/useUnreadNotifications";
 import { monthName } from "../../utils/dates";
+import { initials } from "../../utils/initials";
 import { navItems } from "./navItems";
 
 const roleCard: Record<AuthRole, { title: string; text: string; account: string }> = {
@@ -30,15 +31,6 @@ const roleCard: Record<AuthRole, { title: string; text: string; account: string 
     account: "Public extern",
   },
 };
-
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
-    .join("");
-}
 
 // Meniul lateral din design („Comunitatea USV”): navigare, cardul rolului cu cota lunară și contul.
 export default function Sidebar() {

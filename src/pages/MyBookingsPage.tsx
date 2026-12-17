@@ -53,6 +53,19 @@ function FacilityIcon({ name, className }: { name: string; className?: string })
   }
 }
 
+function DetailsButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex items-center gap-1 text-[13px] font-semibold text-primary hover:underline"
+    >
+      Detalii
+      <ArrowUpRightIcon className="size-3" />
+    </button>
+  );
+}
+
 function StatusPill({ booking }: { booking: Booking }) {
   const { status } = booking;
   if (status === "upcoming" && booking.awaitingPayment) {
@@ -506,51 +519,59 @@ export default function MyBookingsPage() {
               {others.map((b) => {
                 const tile = dateTile(b.date);
                 return (
-                  <article key={b.id} className="flex flex-wrap items-center gap-5 rounded-2xl border border-black/10 bg-white px-6 py-5">
-                    <span className="grid w-14 place-items-center rounded-lg bg-black/5 py-2 text-center">
-                      <span className="text-[22px] leading-none text-heading">{tile.day}</span>
-                      <span className="mt-1 text-[10px] font-medium text-muted">{tile.month}</span>
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="text-[17px] text-heading">{b.facilityName}</h3>
-                      <p className="mt-1 text-[12px] text-muted">
-                        {weekdayName(b.date)} · {interval(b)} · 60 minute
-                      </p>
+                  // Când cardul e îngust (telefon), data stă în stânga, informațiile în dreapta,
+                  // iar „Mută” și „Anulează” devin butoane mari, ușor de atins. Pe lat rămâne un singur rând.
+                  <article key={b.id} className="@container rounded-2xl border border-black/10 bg-white px-4 py-4 @lg:px-6 @lg:py-5">
+                    <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-4 @lg:flex @lg:flex-wrap @lg:gap-5">
+                      <span className="grid w-16 place-items-center self-stretch rounded-lg bg-black/5 py-2 text-center @lg:w-14 @lg:self-auto">
+                        <span className="text-[26px] leading-none text-heading @lg:text-[22px]">{tile.day}</span>
+                        <span className="mt-1 text-[10px] font-medium text-muted">{tile.month}</span>
+                      </span>
+                      <div className="min-w-0 @lg:flex-1">
+                        <h3 className="text-[17px] text-heading">{b.facilityName}</h3>
+                        <p className="mt-1 text-[12px] text-muted">
+                          {weekdayName(b.date)} · {interval(b)}
+                          <span className="hidden @lg:inline"> · 60 minute</span>
+                        </p>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 @lg:hidden">
+                          <StatusPill booking={b} />
+                          <DetailsButton onClick={() => setDetails(b)} />
+                        </div>
+                      </div>
+                      <span className="hidden @lg:contents">
+                        <StatusPill booking={b} />
+                      </span>
+                      {b.awaitingPayment && b.source && (
+                        <button
+                          type="button"
+                          onClick={() => setToPay(b)}
+                          className="col-span-2 rounded-lg bg-primary py-2.5 text-[13px] font-semibold text-white @lg:col-span-1 @lg:bg-transparent @lg:p-0 @lg:text-primary @lg:hover:underline"
+                        >
+                          Plătește
+                        </button>
+                      )}
+                      <span className="hidden @lg:contents">
+                        <DetailsButton onClick={() => setDetails(b)} />
+                      </span>
+                      <div className="col-span-2 flex gap-3 @lg:contents">
+                        {canMove(b) && (
+                          <button
+                            type="button"
+                            onClick={() => openMoveDialog(b)}
+                            className="flex-1 rounded-lg border border-black/15 py-2.5 text-[13px] font-semibold text-heading hover:bg-bg @lg:flex-none @lg:border-0 @lg:p-0 @lg:hover:bg-transparent @lg:hover:underline"
+                          >
+                            Mută
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openCancelDialog(b)}
+                          className="flex-1 rounded-lg border border-red-200 py-2.5 text-[13px] font-semibold text-red-700 hover:bg-red-50 @lg:flex-none @lg:border-0 @lg:p-0 @lg:hover:bg-transparent @lg:hover:underline"
+                        >
+                          Anulează
+                        </button>
+                      </div>
                     </div>
-                    <StatusPill booking={b} />
-                    {b.awaitingPayment && b.source && (
-                      <button
-                        type="button"
-                        onClick={() => setToPay(b)}
-                        className="text-[13px] font-semibold text-primary hover:underline"
-                      >
-                        Plătește
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setDetails(b)}
-                      className="inline-flex items-center gap-1 text-[13px] font-semibold text-primary hover:underline"
-                    >
-                      Detalii
-                      <ArrowUpRightIcon className="size-3" />
-                    </button>
-                    {canMove(b) && (
-                      <button
-                        type="button"
-                        onClick={() => openMoveDialog(b)}
-                        className="text-[13px] font-semibold text-heading hover:underline"
-                      >
-                        Mută
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openCancelDialog(b)}
-                      className="text-[13px] font-semibold text-red-700 hover:underline"
-                    >
-                      Anulează
-                    </button>
                   </article>
                 );
               })}
